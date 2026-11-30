@@ -47,8 +47,10 @@ describe('desktop runtime config', () => {
     await saveDesktopRuntimeConfig(tempDir, config);
 
     await expect(loadDesktopRuntimeConfig(tempDir)).resolves.toEqual(config);
-    const mode = (await fs.stat(path.join(tempDir, 'desktop-config.json'))).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (process.platform !== 'win32') {
+      const mode = (await fs.stat(path.join(tempDir, 'desktop-config.json'))).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
   });
 
   it('keeps and clears the previous config during a pending database switch', async () => {
@@ -81,5 +83,22 @@ describe('desktop runtime config', () => {
     expect(normalizeDesktopThemeMode(undefined)).toBe('dark');
     expect(normalizeDesktopThemeMode('light')).toBe('light');
     expect(normalizeDesktopThemeMode('invalid')).toBe('dark');
+  });
+
+  it('retries an atomic config replacement temporarily blocked on Windows', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const rename = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('File in use'), { code: 'EPERM' }));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const config: DesktopRuntimeConfig = { dbMode: 'sqlite', databaseUrl: 'file:/tmp/jatlas.db' };
+
+    try {
+      await saveDesktopRuntimeConfig(tempDir, config);
+      expect(rename).toHaveBeenCalledTimes(2);
+      await expect(loadDesktopRuntimeConfig(tempDir)).resolves.toEqual(config);
+      await expect(fs.readdir(tempDir)).resolves.toEqual(['desktop-config.json']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      rename.mockRestore();
+    }
   });
 });

@@ -50,7 +50,7 @@ export function resolveStoragePath(input: string): string {
       const [share, ...rest] = segments;
       return path.win32.join(`\\\\${host}\\${share}`, ...rest);
     }
-    return path.join('/Volumes', host, ...segments);
+    return path.posix.join('/Volumes', host, ...segments);
   }
 
   if (trimmed.startsWith('afp://')) {
@@ -65,7 +65,7 @@ export function resolveStoragePath(input: string): string {
       throw new Error('AFP 地址缺少共享名与路径');
     }
     const [share, ...rest] = segments;
-    return path.join('/Volumes', share, ...rest);
+    return path.posix.join('/Volumes', share, ...rest);
   }
 
   if (process.platform === 'win32') {

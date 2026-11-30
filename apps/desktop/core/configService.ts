@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export type DesktopRuntimeConfig = {
   dbMode: 'sqlite';
@@ -46,7 +47,16 @@ async function writeConfigFile(configPath: string, config: DesktopRuntimeConfig)
   const content = JSON.stringify(config, null, 2);
   try {
     await fs.writeFile(tempPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    await fs.rename(tempPath, configPath);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tempPath, configPath);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EPERM' && code !== 'EBUSY')) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => {});
     throw error;
