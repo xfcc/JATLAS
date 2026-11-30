@@ -64,6 +64,19 @@ describe('desktop runtime config', () => {
     await expect(loadDesktopPreviousRuntimeConfig(tempDir)).resolves.toBeNull();
   });
 
+  it('keeps concurrent writes atomic without sharing a temporary file', async () => {
+    const configs: DesktopRuntimeConfig[] = Array.from({ length: 12 }, (_, index) => ({
+      dbMode: 'sqlite',
+      databaseUrl: 'file:/tmp/jatlas.db',
+      embyApiKey: String(index).repeat(1000),
+    }));
+
+    await Promise.all(configs.map((config) => saveDesktopRuntimeConfig(tempDir, config)));
+
+    expect(configs).toContainEqual(await loadDesktopRuntimeConfig(tempDir));
+    await expect(fs.readdir(tempDir)).resolves.toEqual(['desktop-config.json']);
+  });
+
   it('normalizes missing or invalid theme modes to dark mode', () => {
     expect(normalizeDesktopThemeMode(undefined)).toBe('dark');
     expect(normalizeDesktopThemeMode('light')).toBe('light');

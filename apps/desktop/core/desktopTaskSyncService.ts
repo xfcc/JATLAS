@@ -1,16 +1,42 @@
+import type { Actress } from '@prisma/client';
 import { fetchActressCountFromEmby, fetchEmbyIdsByName } from './embyApi';
 import { normalizeEmbyIdList, toEmbyIdJson } from './embyIdJsonDesktop';
 import { prisma } from './prismaClient';
 import {
-  clearDesktopTaskCancel,
   createDesktopTaskId,
   isDesktopTaskCancelRequested,
+  runDesktopTask,
   setDesktopTaskState,
   type EmbyIdSyncSummary,
   type TaskActivityEvent,
   type TierSyncLogEvent,
   type TierSyncSummary,
 } from './desktopTaskStore';
+
+async function updateSyncedVideoCount(actress: Actress, newCount: number) {
+  const videoDelta = newCount - actress.video_count;
+  if (videoDelta === 0) return videoDelta;
+
+  await prisma.$transaction(async (tx) => {
+    // Discard stale results if another action changed the source data during the Emby request.
+    await tx.actress.update({
+      where: { id: actress.id, name: actress.name, video_count: actress.video_count, emby_id: actress.emby_id },
+      data: {
+        video_count: newCount,
+        ...(videoDelta > 0 ? { asset_updated_at: new Date() } : {}),
+      },
+    });
+    await tx.assetLog.create({
+      data: {
+        actress_id: actress.id,
+        actress_name: actress.name,
+        action_type: 'UPDATE',
+        video_delta: videoDelta,
+      },
+    });
+  });
+  return videoDelta;
+}
 
 function buildTierSummary(events: TierSyncLogEvent[]): TierSyncSummary {
   let success = 0;
@@ -84,7 +110,7 @@ export function startDesktopSyncEmbyIdsTask(
       startedAt,
       finishedAt,
       currentItem: last?.name,
-      events: [...events],
+      events,
       lastProcessedItem: last,
       summary: { ...summary },
     });
@@ -126,8 +152,7 @@ export function startDesktopSyncEmbyIdsTask(
 
   flush(0);
 
-  void (async () => {
-    try {
+  void runDesktopTask(taskId, async () => {
     for (let i = 0; i < actressIds.length; i++) {
       if (isDesktopTaskCancelRequested(taskId)) {
         flush(i, undefined, 'completed:cancelled', new Date().toISOString());
@@ -162,7 +187,7 @@ export function startDesktopSyncEmbyIdsTask(
         }
 
         await prisma.actress.update({
-          where: { id: actressId },
+          where: { id: actress.id, name: actress.name, emby_id: actress.emby_id },
           data: { emby_id: toEmbyIdJson(ids) },
         });
         summary.bound++;
@@ -179,10 +204,7 @@ export function startDesktopSyncEmbyIdsTask(
 
     flush(actressIds.length, undefined, 'completed', new Date().toISOString());
     opts?.onCompleted?.();
-    } finally {
-      clearDesktopTaskCancel(taskId);
-    }
-  })();
+  });
 
   return { taskId };
 }
@@ -214,7 +236,7 @@ export function startDesktopSyncMovieCountsTask(
       startedAt,
       finishedAt,
       currentItem: last?.name,
-      events: [...events],
+      events,
       lastProcessedItem: last,
       ...(finishedAt ? { summary: buildTierSummary(events) } : {}),
     });
@@ -222,8 +244,7 @@ export function startDesktopSyncMovieCountsTask(
 
   flush(0, 'processing');
 
-  void (async () => {
-    try {
+  void runDesktopTask(taskId, async () => {
     for (let i = 0; i < actressIds.length; i++) {
       if (isDesktopTaskCancelRequested(taskId)) {
         flush(i, 'completed:cancelled', undefined, new Date().toISOString());
@@ -281,25 +302,7 @@ export function startDesktopSyncMovieCountsTask(
 
         const uniqueEmbyPersonIds = Array.from(new Set(actressEmbyIds));
         const newCount = await fetchActressCountFromEmby(uniqueEmbyPersonIds);
-        const videoDelta = newCount - actress.video_count;
-
-        if (videoDelta !== 0) {
-          await prisma.actress.update({
-            where: { id: actressId },
-            data: {
-              video_count: newCount,
-              ...(videoDelta > 0 ? { asset_updated_at: new Date() } : {}),
-            },
-          });
-          await prisma.assetLog.create({
-            data: {
-              actress_id: actressId,
-              actress_name: actress.name,
-              action_type: 'UPDATE',
-              video_delta: videoDelta,
-            },
-          });
-        }
+        const videoDelta = await updateSyncedVideoCount(actress, newCount);
 
         const detail = videoDelta === 0 ? '库存无变化' : `已同步为 ${newCount} 部`;
         events.push({
@@ -343,10 +346,7 @@ export function startDesktopSyncMovieCountsTask(
 
     flush(actressIds.length, 'completed', undefined, new Date().toISOString());
     opts?.onCompleted?.();
-    } finally {
-      clearDesktopTaskCancel(taskId);
-    }
-  })();
+  });
 
   return { taskId };
 }
@@ -354,7 +354,7 @@ export function startDesktopSyncMovieCountsTask(
 export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCompleted?: () => void }) {
   const taskId = createDesktopTaskId();
   const startedAt = new Date().toISOString();
-    setDesktopTaskState(taskId, {
+  setDesktopTaskState(taskId, {
     taskId,
     kind: 'video-count-sync',
     title: '批量刷新影片数量',
@@ -364,11 +364,10 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
     startedAt,
   });
 
-  void (async () => {
-    try {
+  void runDesktopTask(taskId, async () => {
     const tier = await prisma.tier.findUnique({ where: { id: tierId } });
     if (!tier) {
-    setDesktopTaskState(taskId, {
+      setDesktopTaskState(taskId, {
         taskId,
         kind: 'video-count-sync',
         title: '批量刷新影片数量',
@@ -393,7 +392,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
       done: number,
       last?: { name: string; result: 'success' | 'skipped' | 'error'; detail: string },
     ) => {
-    setDesktopTaskState(taskId, {
+      setDesktopTaskState(taskId, {
         taskId,
         kind: 'video-count-sync',
         title: '批量刷新影片数量',
@@ -403,7 +402,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
         status: 'processing',
         startedAt,
         currentItem: last?.name,
-        events: [...events],
+        events,
         lastProcessedItem: last,
       });
     };
@@ -420,7 +419,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
       events: [],
     });
     if (actresses.length === 0) {
-    setDesktopTaskState(taskId, {
+      setDesktopTaskState(taskId, {
         taskId,
         kind: 'video-count-sync',
         title: '批量刷新影片数量',
@@ -439,7 +438,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
 
     for (let i = 0; i < actresses.length; i++) {
       if (isDesktopTaskCancelRequested(taskId)) {
-    setDesktopTaskState(taskId, {
+        setDesktopTaskState(taskId, {
           taskId,
           kind: 'video-count-sync',
           title: '批量刷新影片数量',
@@ -449,7 +448,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
           status: 'completed:cancelled',
           startedAt,
           finishedAt: new Date().toISOString(),
-          events: [...events],
+          events,
           summary: buildTierSummary(events),
         });
         return;
@@ -482,25 +481,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
 
         const uniqueEmbyPersonIds = Array.from(new Set(actressEmbyIds));
         const newCount = await fetchActressCountFromEmby(uniqueEmbyPersonIds);
-        const videoDelta = newCount - actress.video_count;
-
-        if (videoDelta !== 0) {
-          await prisma.actress.update({
-            where: { id: actress.id },
-            data: {
-              video_count: newCount,
-              ...(videoDelta > 0 ? { asset_updated_at: new Date() } : {}),
-            },
-          });
-          await prisma.assetLog.create({
-            data: {
-              actress_id: actress.id,
-              actress_name: actress.name,
-              action_type: 'UPDATE',
-              video_delta: videoDelta,
-            },
-          });
-        }
+        const videoDelta = await updateSyncedVideoCount(actress, newCount);
 
         const ev: TierSyncLogEvent = {
           id: `${taskId}-${i + 1}`,
@@ -559,10 +540,7 @@ export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCo
       summary: buildTierSummary(events),
     });
     opts?.onCompleted?.();
-    } finally {
-      clearDesktopTaskCancel(taskId);
-    }
-  })();
+  });
 
   return { taskId };
 }

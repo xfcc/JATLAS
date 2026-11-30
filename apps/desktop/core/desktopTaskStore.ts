@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export type TierSyncLogEvent = {
   id?: string;
   index?: number;
@@ -91,7 +93,8 @@ export type TaskState = {
     result: 'success' | 'skipped' | 'error';
     detail: string;
   };
-  events?: Array<TierSyncLogEvent | TaskActivityEvent>;
+  // Task producers append to the published log; IPC copies it from the requested cursor.
+  events?: ReadonlyArray<TierSyncLogEvent | TaskActivityEvent>;
   summary?: TaskSummary;
 };
 
@@ -109,7 +112,8 @@ export const desktopTasks: Map<string, TaskState> =
 const cancelRequested = new Set<string>();
 
 export function requestCancelDesktopTask(taskId: string) {
-  cancelRequested.add(taskId);
+  const task = getDesktopTaskState(taskId);
+  if (task && !isDesktopTaskTerminal(task)) cancelRequested.add(taskId);
 }
 
 export function isDesktopTaskCancelRequested(taskId: string) {
@@ -138,27 +142,57 @@ export function isDesktopTaskTerminal(task: Pick<TaskState, 'phase'>) {
 
 function pruneDesktopTasks() {
   if (desktopTasks.size <= MAX_RETAINED_TASKS) return;
+  const terminalTaskIds: string[] = [];
   for (const [taskId, task] of desktopTasks) {
-    if (!isDesktopTaskTerminal(task)) continue;
+    if (isDesktopTaskTerminal(task)) terminalTaskIds.push(taskId);
+  }
+  for (const taskId of terminalTaskIds.slice(0, Math.max(0, terminalTaskIds.length - MAX_RETAINED_TASKS))) {
     desktopTasks.delete(taskId);
     clearDesktopTaskCancel(taskId);
-    if (desktopTasks.size <= MAX_RETAINED_TASKS) return;
   }
 }
 
 export function setDesktopTaskState(taskId: string, input: TaskStateInput) {
   const task = { ...input, phase: input.phase ?? taskPhaseFromStatus(input.status) } satisfies TaskState;
+  const previous = desktopTasks.get(taskId);
+  if (previous && !isDesktopTaskTerminal(previous) && isDesktopTaskTerminal(task)) {
+    // Keep terminal tasks in completion order, including those that started much earlier.
+    desktopTasks.delete(taskId);
+  }
   desktopTasks.set(taskId, task);
   pruneDesktopTasks();
   return task;
 }
 
-export function getDesktopTaskState(taskId: string) {
+export function getDesktopTaskState(taskId: string, afterEventCount?: number) {
   const task = desktopTasks.get(taskId);
   if (!task) return null;
   if (!task.phase) {
     task.phase = taskPhaseFromStatus(task.status);
   }
+  if (afterEventCount !== undefined && Number.isSafeInteger(afterEventCount) && afterEventCount >= 0) {
+    return { ...task, events: task.events?.slice(afterEventCount) ?? [] };
+  }
   return task;
 }
-import { randomUUID } from 'node:crypto';
+
+export async function runDesktopTask(taskId: string, run: () => Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    const task = getDesktopTaskState(taskId);
+    if (task && !isDesktopTaskTerminal(task)) {
+      const detail = error instanceof Error ? error.message : '任务执行失败';
+      setDesktopTaskState(taskId, {
+        ...task,
+        phase: 'failed',
+        status: `error:${detail}`,
+        finishedAt: new Date().toISOString(),
+      });
+    } else {
+      console.error('后台任务完成后发生错误', error);
+    }
+  } finally {
+    clearDesktopTaskCancel(taskId);
+  }
+}

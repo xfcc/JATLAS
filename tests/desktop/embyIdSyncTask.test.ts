@@ -136,7 +136,7 @@ describe('desktop Emby ID sync task', () => {
       }),
     ]);
     expect(prismaMock.actress.update).toHaveBeenCalledWith({
-      where: { id: 1 },
+      where: { id: 1, name: 'Mikami Yua', emby_id: '[]' },
       data: { emby_id: '["12345","67890"]' },
     });
   });

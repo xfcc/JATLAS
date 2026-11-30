@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { DeepMockProxy } from 'jest-mock-extended';
 
 jest.mock('../../apps/desktop/core/prismaClient', () => {
@@ -27,6 +27,33 @@ describe('desktop storage import task', () => {
   beforeEach(() => {
     desktopTasks.clear();
     jest.clearAllMocks();
+  });
+
+  it('finishes as failed if the initial database lookup fails', async () => {
+    prismaMock.tier.findUnique.mockRejectedValueOnce(new Error('数据库读取失败'));
+
+    const { taskId } = startDesktopStorageImportTask(1, ['Actor']);
+    await expect(waitForTerminalTask(taskId)).resolves.toMatchObject({
+      phase: 'failed',
+      status: 'error:数据库读取失败',
+      finishedAt: expect.any(String),
+    });
+  });
+
+  it('recognizes existing actor names across case and Unicode normalization differences', async () => {
+    prismaMock.tier.findUnique.mockResolvedValue({ id: 1, name: 'S' } as never);
+    const rows = [{ name: 'Café', tierId: 2, tier: { name: 'A' } }];
+    (prismaMock.actress.findMany as jest.Mock).mockImplementation(async (args?: Prisma.ActressFindManyArgs) => {
+      const filter = args?.where?.name;
+      const exactNames = typeof filter === 'object' ? filter.in : undefined;
+      return (Array.isArray(exactNames) ? rows.filter((row) => exactNames.includes(row.name)) : rows) as never;
+    });
+
+    const { taskId } = startDesktopStorageImportTask(1, ['CAFE\u0301']);
+    const state = await waitForTerminalTask(taskId);
+
+    expect(state.summary).toMatchObject({ existingOther: 1, created: 0, error: 0 });
+    expect(state.events).toEqual([expect.objectContaining({ action: '存在于其他分级', result: 'skipped' })]);
   });
 
   it('summarizes current-tier existing names and only emits important import events', async () => {

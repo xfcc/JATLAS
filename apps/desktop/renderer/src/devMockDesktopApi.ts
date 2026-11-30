@@ -35,7 +35,6 @@ const mockTheme = new URLSearchParams(window.location.search).get('theme') === '
 let runtimeConfig: DesktopRuntimeConfig = { dbMode: 'sqlite', databaseUrl: 'file:/tmp/jatlas-visual-audit.db', themeMode: mockTheme, embyServerUrl: 'http://emby.local:8096', tierStoragePaths: { '1': '/Volumes/Media/Core', '2': '/Volumes/Media/Regular' } };
 
 window.desktopApi = {
-  getHealthSnapshot: async () => ({ appName: 'JATLAS Desktop', runtime: 'electron-main', nodeVersion: 'mock', platform: 'darwin', arch: 'arm64', timestamp: new Date().toISOString() }),
   getBootstrapState: async () => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: '开发预览数据已就绪。' }),
   getDefaultDatabaseFile: async () => ({ filePath: '/tmp/jatlas-visual-audit.db', databaseUrl: runtimeConfig.databaseUrl }),
   saveConfigAndInit: async (config) => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: `已切换至 ${config.databaseUrl}` }),
@@ -44,7 +43,16 @@ window.desktopApi = {
   getRuntimeConfig: async () => runtimeConfig,
   saveRuntimeConfig: async (config) => { runtimeConfig = { ...runtimeConfig, ...config }; return runtimeConfig; },
   listTiers: async () => tiers,
-  listActresses: async (query) => query ? actresses.filter((row) => row.name.includes(query)) : actresses,
+  listActresses: async (query, tierId) => actresses.filter((row) =>
+    (tierId === undefined || row.tierId === tierId) && (!query?.trim() || row.name.includes(query.trim())),
+  ),
+  searchActresses: async (query) => {
+    const term = query.trim().toLowerCase();
+    return term ? actresses.filter(({ name, roman, aliases }) =>
+      [name, roman, ...aliases].some((value) => value.toLowerCase().includes(term)),
+    ).map(({ id, name, tierId, tierName, status }) => ({ id, name, tierId, tierName, status })) : [];
+  },
+  getActress: async (id) => actresses.find((row) => row.id === id) ?? null,
   createActress: async () => actresses[0], updateActress: async () => actresses[0], deleteActress: async () => ({ success: true }),
   fetchMinnanoProfile: async (name) => ({ matchedName: name, avatarUrl: '', roman: '', aliases: [], birthday: '', cup: '', bust: '', waist: '', hip: '', career_from: '', career_to: '', tags: [], sourceUrl: '' }),
   selectAvatarFile: async () => ({ canceled: true }),
@@ -61,6 +69,5 @@ window.desktopApi = {
   startSyncEmbyIds: async () => ({ taskId: 'mock-task' }), startSyncMovieCounts: async () => ({ taskId: 'mock-task' }), startTierVideoSync: async () => ({ taskId: 'mock-task' }), startStorageImport: async () => ({ taskId: 'mock-task' }),
   getSyncTask: async () => null, cancelSyncTask: async () => ({ ok: true }),
   scanStorage: async () => ({ resolvedPath: '/Volumes/Media/Core', folders: ['青山夏子', '林田美月'] }),
-  batchImportStorageFolders: async () => ({ created: [], skippedExisting: [], skippedEmpty: 0 }),
-  selectDatabaseFile: async () => ({ canceled: true }), selectStorageFolder: async () => ({ canceled: true }), openUserDataFolder: async () => ({ ok: true }),
+  selectDatabaseFile: async () => ({ canceled: true }), selectStorageFolder: async () => ({ canceled: true }),
 };

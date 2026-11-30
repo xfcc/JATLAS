@@ -6,22 +6,15 @@ export type SplitPaneHeightOptions = {
   minLogPaneHeight?: number;
 };
 
-export type SplitPaneWidthOptions = {
-  viewportWidth: number;
-  splitterWidth?: number;
-  minFunctionPaneWidth?: number;
-  minLogPaneWidth?: number;
-};
-
 const defaultHeaderHeight = 0;
 const defaultSplitterHeight = 8;
 const defaultMinOperationPaneHeight = 320;
 const defaultMinLogPaneHeight = 180;
 const preferredLogPaneHeight = 300;
-const defaultSplitterWidth = 8;
+export const workspaceSplitterWidth = 8;
 const defaultMinFunctionPaneWidth = 560;
 const defaultMinSideLogPaneWidth = 320;
-const preferredFunctionPaneWidth = 820;
+export const defaultLogPaneWidth = 372;
 
 function availablePaneHeight(options: SplitPaneHeightOptions) {
   return Math.max(
@@ -43,19 +36,16 @@ export function defaultLogPaneHeight(options: SplitPaneHeightOptions) {
   return clampLogPaneHeight(preferredLogPaneHeight, options);
 }
 
-function availablePaneWidth(options: SplitPaneWidthOptions) {
-  return Math.max(0, options.viewportWidth - (options.splitterWidth ?? defaultSplitterWidth));
-}
+export function getSplitPaneWidths(viewportWidth: number, preferredLogPaneWidth = defaultLogPaneWidth) {
+  const availableWidth = Math.max(0, viewportWidth - workspaceSplitterWidth);
+  const minLogPaneWidth = Math.min(defaultMinSideLogPaneWidth, availableWidth);
+  const maxLogPaneWidth = Math.max(minLogPaneWidth, availableWidth - defaultMinFunctionPaneWidth);
+  const logPaneWidth = Math.min(Math.max(Math.round(preferredLogPaneWidth), minLogPaneWidth), maxLogPaneWidth);
 
-export function clampFunctionPaneWidth(rawWidth: number, options: SplitPaneWidthOptions) {
-  const minFunction = options.minFunctionPaneWidth ?? defaultMinFunctionPaneWidth;
-  const minLog = options.minLogPaneWidth ?? defaultMinSideLogPaneWidth;
-  const availableWidth = availablePaneWidth(options);
-  const maxFunction = Math.max(minFunction, availableWidth - minLog);
-
-  return Math.min(Math.max(Math.round(rawWidth), minFunction), maxFunction);
-}
-
-export function defaultFunctionPaneWidth(options: SplitPaneWidthOptions) {
-  return clampFunctionPaneWidth(preferredFunctionPaneWidth, options);
+  return {
+    logPaneWidth,
+    functionPaneWidth: availableWidth - logPaneWidth,
+    minFunctionPaneWidth: availableWidth - maxLogPaneWidth,
+    maxFunctionPaneWidth: availableWidth - minLogPaneWidth,
+  };
 }

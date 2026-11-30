@@ -1,8 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import { IPC_CHANNELS } from '../shared/ipc';
-import { getDesktopHealthSnapshotCore } from '../core/desktopProbeService';
+import { IPC_CHANNELS, type IpcInvokeMap } from '../shared/ipc';
 import {
   applyDesktopRuntimeEnv,
   clearDesktopPreviousRuntimeConfig,
@@ -26,17 +25,23 @@ import {
   createDesktopTier,
   deleteDesktopActress,
   deleteDesktopTier,
+  getDesktopActress,
   getDesktopActresses,
   getDesktopAssetLogChart,
   getDesktopDashboardStats,
   getDesktopTiers,
-  importDesktopTierFoldersAsActresses,
   scanDesktopTierStorage,
+  searchDesktopActresses,
   updateDesktopActress,
   updateDesktopTier,
 } from '../core/desktopDataService';
 import { startDesktopStorageImportTask } from '../core/desktopTaskImportService';
-import { getDesktopTaskState, requestCancelDesktopTask } from '../core/desktopTaskStore';
+import {
+  desktopTasks,
+  getDesktopTaskState,
+  isDesktopTaskTerminal,
+  requestCancelDesktopTask,
+} from '../core/desktopTaskStore';
 import { resetDesktopPrismaClient } from '../core/prismaClient';
 import { fetchMinnanoActressProfile } from '../core/minnanoProfileService';
 import {
@@ -46,9 +51,52 @@ import {
 } from '../core/desktopTaskSyncService';
 
 let isDesktopReady = false;
+let changingDatabase = false;
+let activeDatabaseOperations = 0;
+let savingRuntimeConfig = false;
+let savingEmbyConnection = false;
+
+function hasActiveTasks() {
+  for (const task of desktopTasks.values()) {
+    if (!isDesktopTaskTerminal(task)) return true;
+  }
+  return false;
+}
+
+async function withDatabaseTransition<T>(operation: () => Promise<T>) {
+  if (changingDatabase) throw new Error('数据库切换或初始化正在进行。');
+  if (hasActiveTasks()) throw new Error('请等待后台任务结束后再切换数据库。');
+  if (activeDatabaseOperations > 0) throw new Error('请等待当前数据库操作结束后重试。');
+  changingDatabase = true;
+  try {
+    return await operation();
+  } finally {
+    changingDatabase = false;
+  }
+}
+
+function ensureEmbyConnectionStable() {
+  if (savingEmbyConnection) throw new Error('Emby 连接正在保存，请稍后重试。');
+}
+
+function handleDatabaseOperation<K extends keyof IpcInvokeMap>(
+  channel: K,
+  operation: (...args: IpcInvokeMap[K]['args']) => Promise<IpcInvokeMap[K]['result']>,
+) {
+  ipcMain.handle(channel, async (_event, ...args: IpcInvokeMap[K]['args']) => {
+    ensureDesktopReady();
+    activeDatabaseOperations++;
+    try {
+      return await operation(...args);
+    } finally {
+      activeDatabaseOperations--;
+    }
+  });
+}
 
 function databaseUrlFromFilePath(filePath: string) {
-  return `file:${filePath.replace(/\\/g, '/')}`;
+  const databasePath = process.platform === 'win32' ? filePath.replace(/\\/g, '/') : filePath;
+  return `file:${databasePath}`;
 }
 
 function getDefaultDatabaseFile(userDataPath: string) {
@@ -60,6 +108,7 @@ function getDefaultDatabaseFile(userDataPath: string) {
 }
 
 function ensureDesktopReady() {
+  if (changingDatabase) throw new Error('数据库切换或初始化正在进行。');
   if (!isDesktopReady) {
     throw new Error('请先完成数据库选择与初始化。');
   }
@@ -70,7 +119,6 @@ function migrationRequiredState(
   migration: DatabaseMigrationStatus & { backupPath?: string },
   message = '检测到旧版本数据库，需要先升级数据库。',
 ): DesktopBootstrapState {
-  isDesktopReady = false;
   return {
     configured: true,
     initialized: false,
@@ -80,23 +128,32 @@ function migrationRequiredState(
   };
 }
 
-async function initializeConfiguredDatabase(config: DesktopRuntimeConfig, configPath: string, message: string) {
-  applyDesktopRuntimeEnv(config);
+async function prepareConfiguredDatabase(config: DesktopRuntimeConfig, configPath: string, message: string) {
   const migration = await getDatabaseMigrationStatus(config);
   if (migration.required) {
     return migrationRequiredState(configPath, migration);
   }
 
-  const workspaceRoot = path.resolve(__dirname, '../../../..');
-  await initializeDatabaseForDesktop(config, workspaceRoot);
-  await resetDesktopPrismaClient();
-  isDesktopReady = true;
+  await initializeDatabaseForDesktop(config);
   return {
     configured: true,
     initialized: true,
     configPath,
     message,
   } satisfies DesktopBootstrapState;
+}
+
+function usePreparedDatabase(config: DesktopRuntimeConfig, initialized: boolean) {
+  if (initialized) applyDesktopRuntimeEnv(config);
+  isDesktopReady = initialized;
+}
+
+async function discardPreviousConfig(userDataPath: string) {
+  try {
+    await clearDesktopPreviousRuntimeConfig(userDataPath);
+  } catch {
+    console.warn('无法清理上一次数据库切换的临时配置。');
+  }
 }
 
 function createMainWindow() {
@@ -117,31 +174,32 @@ function createMainWindow() {
   });
 
   const devUrl = process.env.DESKTOP_RENDERER_URL;
-  if (devUrl) {
+  if (!app.isPackaged && devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
     const indexPath = path.resolve(__dirname, '../../dist/renderer/index.html');
     void mainWindow.loadFile(indexPath);
   }
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    const current = mainWindow.webContents.getURL();
-    if (current && targetUrl !== current) {
-      event.preventDefault();
-    }
-  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
 }
 
 function registerIpcHandlers() {
-  ipcMain.handle(IPC_CHANNELS.HEALTH_SNAPSHOT, async () => getDesktopHealthSnapshotCore());
+  let bootstrapRequest: Promise<DesktopBootstrapState> | undefined;
   ipcMain.handle(IPC_CHANNELS.GET_BOOTSTRAP_STATE, async (): Promise<DesktopBootstrapState> => {
     const userDataPath = app.getPath('userData');
     const configPath = getDesktopConfigPath(userDataPath);
+    if (changingDatabase && !bootstrapRequest) throw new Error('数据库切换或初始化正在进行。');
+    if (isDesktopReady) {
+      return { configured: true, initialized: true, configPath, message: 'Desktop config loaded.' };
+    }
+    bootstrapRequest ??= withDatabaseTransition(() => loadBootstrapState(userDataPath, configPath))
+      .finally(() => { bootstrapRequest = undefined; });
+    return bootstrapRequest;
+  });
+
+  async function loadBootstrapState(userDataPath: string, configPath: string): Promise<DesktopBootstrapState> {
     const config = await loadDesktopRuntimeConfig(userDataPath);
     if (!config) {
       return {
@@ -152,11 +210,12 @@ function registerIpcHandlers() {
       };
     }
 
-    applyDesktopRuntimeEnv(config);
     try {
-      return await initializeConfiguredDatabase(config, configPath, 'Desktop config loaded.');
+      const state = await prepareConfiguredDatabase(config, configPath, 'Desktop config loaded.');
+      usePreparedDatabase(config, state.initialized);
+      return state;
     } catch (e) {
-  isDesktopReady = false;
+      isDesktopReady = false;
       return {
         configured: true,
         initialized: false,
@@ -164,37 +223,33 @@ function registerIpcHandlers() {
         message: e instanceof Error ? e.message : '数据库初始化失败。',
       };
     }
-  });
+  }
 
   ipcMain.handle(IPC_CHANNELS.GET_DEFAULT_DATABASE_FILE, async () => getDefaultDatabaseFile(app.getPath('userData')));
 
   ipcMain.handle(
     IPC_CHANNELS.SAVE_CONFIG_AND_INIT,
-    async (_event, config: DesktopRuntimeConfig): Promise<DesktopBootstrapState> => {
+    async (_event, config: DesktopRuntimeConfig) => withDatabaseTransition(async (): Promise<DesktopBootstrapState> => {
       const userDataPath = app.getPath('userData');
       const configPath = getDesktopConfigPath(userDataPath);
       const previousConfig = await loadDesktopRuntimeConfig(userDataPath);
       const isDatabaseSwitch = Boolean(previousConfig && previousConfig.databaseUrl !== config.databaseUrl);
-      applyDesktopRuntimeEnv(config);
-      await resetDesktopPrismaClient();
       try {
-        const state = await initializeConfiguredDatabase(config, configPath, '配置已保存，数据库已初始化。');
+        const state = await prepareConfiguredDatabase(config, configPath, '配置已保存，数据库已初始化。');
+        await resetDesktopPrismaClient();
         if (state.migration?.required && isDatabaseSwitch && previousConfig) {
           await saveDesktopPreviousRuntimeConfig(userDataPath, previousConfig);
-        } else if (!state.migration?.required) {
-          await clearDesktopPreviousRuntimeConfig(userDataPath);
         }
         await saveDesktopRuntimeConfig(userDataPath, config);
+        usePreparedDatabase(config, state.initialized);
+        if (!state.migration?.required) {
+          await discardPreviousConfig(userDataPath);
+        }
         return state;
       } catch (e) {
-        if (isDatabaseSwitch && previousConfig) {
-          await saveDesktopRuntimeConfig(userDataPath, previousConfig);
-          applyDesktopRuntimeEnv(previousConfig);
-          await resetDesktopPrismaClient();
-          await initializeConfiguredDatabase(previousConfig, configPath, '已恢复原数据库。');
-          throw new Error(`数据库切换失败，已恢复原数据库：${e instanceof Error ? e.message : '初始化失败'}`);
+        if (isDesktopReady) {
+          throw new Error(`数据库配置保存失败，仍使用原数据库：${e instanceof Error ? e.message : '初始化失败'}`);
         }
-  isDesktopReady = false;
         return {
           configured: Boolean(previousConfig),
           initialized: false,
@@ -202,10 +257,10 @@ function registerIpcHandlers() {
           message: e instanceof Error ? e.message : '数据库初始化失败。',
         };
       }
-    },
+    }),
   );
 
-  ipcMain.handle(IPC_CHANNELS.CONFIRM_DATABASE_MIGRATION, async (): Promise<DesktopBootstrapState> => {
+  ipcMain.handle(IPC_CHANNELS.CONFIRM_DATABASE_MIGRATION, () => withDatabaseTransition(async (): Promise<DesktopBootstrapState> => {
     const userDataPath = app.getPath('userData');
     const configPath = getDesktopConfigPath(userDataPath);
     const config = await loadDesktopRuntimeConfig(userDataPath);
@@ -218,8 +273,6 @@ function registerIpcHandlers() {
       };
     }
 
-    applyDesktopRuntimeEnv(config);
-    await resetDesktopPrismaClient();
     let backupPath = '';
     let migration: DatabaseMigrationStatus | null = null;
     try {
@@ -227,11 +280,10 @@ function registerIpcHandlers() {
       if (migration.required) {
         backupPath = await backupDatabaseBeforeMigration(config);
       }
-      const workspaceRoot = path.resolve(__dirname, '../../../..');
-      await initializeDatabaseForDesktop(config, workspaceRoot);
+      await initializeDatabaseForDesktop(config);
       await resetDesktopPrismaClient();
-  isDesktopReady = true;
-      await clearDesktopPreviousRuntimeConfig(userDataPath);
+      usePreparedDatabase(config, true);
+      await discardPreviousConfig(userDataPath);
       return {
         configured: true,
         initialized: true,
@@ -240,7 +292,7 @@ function registerIpcHandlers() {
         migration: migration ? { ...migration, required: false, currentVersion: migration.targetVersion, backupPath } : undefined,
       };
     } catch (e) {
-  isDesktopReady = false;
+      isDesktopReady = false;
       return {
         configured: true,
         initialized: false,
@@ -249,16 +301,17 @@ function registerIpcHandlers() {
         migration: migration ? { ...migration, backupPath } : undefined,
       };
     }
-  });
+  }));
 
-  ipcMain.handle(IPC_CHANNELS.CANCEL_DATABASE_MIGRATION, async (): Promise<DesktopBootstrapState> => {
+  ipcMain.handle(IPC_CHANNELS.CANCEL_DATABASE_MIGRATION, () => withDatabaseTransition(async (): Promise<DesktopBootstrapState> => {
     const userDataPath = app.getPath('userData');
     const configPath = getDesktopConfigPath(userDataPath);
+    if (isDesktopReady) throw new Error('当前没有待取消的数据库升级。');
     const previousConfig = await loadDesktopPreviousRuntimeConfig(userDataPath);
     if (!previousConfig) {
       await clearDesktopRuntimeConfig(userDataPath);
       await resetDesktopPrismaClient();
-  isDesktopReady = false;
+      isDesktopReady = false;
       return {
         configured: false,
         initialized: false,
@@ -267,53 +320,62 @@ function registerIpcHandlers() {
       };
     }
 
-    await saveDesktopRuntimeConfig(userDataPath, previousConfig);
-    await clearDesktopPreviousRuntimeConfig(userDataPath);
-    applyDesktopRuntimeEnv(previousConfig);
+    const state = await prepareConfiguredDatabase(previousConfig, configPath, '已取消切换并恢复原数据库。');
     await resetDesktopPrismaClient();
-    return initializeConfiguredDatabase(previousConfig, configPath, '已取消切换并恢复原数据库。');
-  });
+    await saveDesktopRuntimeConfig(userDataPath, previousConfig);
+    usePreparedDatabase(previousConfig, state.initialized);
+    await discardPreviousConfig(userDataPath);
+    return state;
+  }));
 
-  ipcMain.handle(IPC_CHANNELS.GET_RUNTIME_CONFIG, async () => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.GET_RUNTIME_CONFIG, async () => {
     return loadDesktopRuntimeConfig(app.getPath('userData'));
   });
 
-  ipcMain.handle(IPC_CHANNELS.SAVE_RUNTIME_CONFIG, async (_event, config: DesktopRuntimeConfig) => {
-    ensureDesktopReady();
-    const userDataPath = app.getPath('userData');
-    const currentConfig = await loadDesktopRuntimeConfig(userDataPath);
-    if (currentConfig && currentConfig.databaseUrl !== config.databaseUrl) {
-      throw new Error('数据库文件切换必须经过初始化与版本检查。');
+  handleDatabaseOperation(IPC_CHANNELS.SAVE_RUNTIME_CONFIG, async (config) => {
+    if (savingRuntimeConfig) throw new Error('系统配置正在保存，请稍后重试。');
+    savingRuntimeConfig = true;
+    try {
+      const userDataPath = app.getPath('userData');
+      const currentConfig = await loadDesktopRuntimeConfig(userDataPath);
+      if (!currentConfig || currentConfig.databaseUrl !== config.databaseUrl) {
+        throw new Error('数据库文件切换必须经过初始化与版本检查。');
+      }
+      const changesEmbyConnection = config.embyServerUrl !== currentConfig.embyServerUrl ||
+        config.embyApiKey !== currentConfig.embyApiKey;
+      if (changesEmbyConnection && hasActiveTasks()) {
+        throw new Error('请等待后台任务结束后再修改 Emby 连接。');
+      }
+      savingEmbyConnection = changesEmbyConnection;
+      await saveDesktopRuntimeConfig(userDataPath, config);
+      applyDesktopRuntimeEnv(config);
+      return config;
+    } finally {
+      savingEmbyConnection = false;
+      savingRuntimeConfig = false;
     }
-    await saveDesktopRuntimeConfig(userDataPath, config);
-    applyDesktopRuntimeEnv(config);
-    await resetDesktopPrismaClient();
-    return config;
   });
 
-  ipcMain.handle(IPC_CHANNELS.LIST_TIERS, async () => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.LIST_TIERS, async () => {
     return getDesktopTiers();
   });
 
-  ipcMain.handle(IPC_CHANNELS.LIST_ACTRESSES, async (_event, query?: string) => {
-    ensureDesktopReady();
-    return getDesktopActresses(query);
+  handleDatabaseOperation(IPC_CHANNELS.LIST_ACTRESSES, async (query, tierId) => {
+    return getDesktopActresses(query, tierId);
   });
 
-  ipcMain.handle(IPC_CHANNELS.CREATE_ACTRESS, async (_event, input) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.SEARCH_ACTRESSES, searchDesktopActresses);
+  handleDatabaseOperation(IPC_CHANNELS.GET_ACTRESS, getDesktopActress);
+
+  handleDatabaseOperation(IPC_CHANNELS.CREATE_ACTRESS, async (input) => {
     return createDesktopActress(input);
   });
 
-  ipcMain.handle(IPC_CHANNELS.UPDATE_ACTRESS, async (_event, id: number, input) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.UPDATE_ACTRESS, async (id: number, input) => {
     return updateDesktopActress(id, input);
   });
 
-  ipcMain.handle(IPC_CHANNELS.DELETE_ACTRESS, async (_event, id: number) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.DELETE_ACTRESS, async (id: number) => {
     await deleteDesktopActress(id);
     return { success: true as const };
   });
@@ -350,55 +412,49 @@ function registerIpcHandlers() {
     return { canceled: false as const, avatarPath };
   });
 
-  ipcMain.handle(IPC_CHANNELS.CREATE_TIER, async (_event, input) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.CREATE_TIER, async (input) => {
     return createDesktopTier(input);
   });
 
-  ipcMain.handle(IPC_CHANNELS.UPDATE_TIER, async (_event, id: number, input) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.UPDATE_TIER, async (id: number, input) => {
     return updateDesktopTier(id, input);
   });
 
-  ipcMain.handle(IPC_CHANNELS.DELETE_TIER, async (_event, id: number) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.DELETE_TIER, async (id: number) => {
     await deleteDesktopTier(id);
     return { success: true as const };
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_DASHBOARD, async () => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.GET_DASHBOARD, async () => {
     return getDesktopDashboardStats();
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_ASSET_LOG_CHART, async () => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.GET_ASSET_LOG_CHART, async () => {
     return getDesktopAssetLogChart();
   });
 
-  ipcMain.handle(IPC_CHANNELS.START_SYNC_EMBY_IDS, async (_event, ids: number[]) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_EMBY_IDS, async (ids: number[]) => {
+    ensureEmbyConnectionStable();
     return startDesktopSyncEmbyIdsTask(ids);
   });
 
-  ipcMain.handle(IPC_CHANNELS.START_SYNC_MOVIE_COUNTS, async (_event, ids: number[]) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_MOVIE_COUNTS, async (ids: number[]) => {
+    ensureEmbyConnectionStable();
     return startDesktopSyncMovieCountsTask(ids);
   });
 
-  ipcMain.handle(IPC_CHANNELS.START_TIER_VIDEO_SYNC, async (_event, tierId: number) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.START_TIER_VIDEO_SYNC, async (tierId: number) => {
+    ensureEmbyConnectionStable();
     return startDesktopTierVideoCountSyncTask(tierId);
   });
 
-  ipcMain.handle(IPC_CHANNELS.START_STORAGE_IMPORT, async (_event, tierId: number, folderNames: string[]) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.START_STORAGE_IMPORT, async (tierId: number, folderNames: string[]) => {
     return startDesktopStorageImportTask(tierId, folderNames);
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_SYNC_TASK, async (_event, taskId: string) => {
+  ipcMain.handle(IPC_CHANNELS.GET_SYNC_TASK, async (_event, taskId: string, afterEventCount?: number) => {
     ensureDesktopReady();
-    return getDesktopTaskState(taskId);
+    return getDesktopTaskState(taskId, afterEventCount);
   });
 
   ipcMain.handle(IPC_CHANNELS.CANCEL_SYNC_TASK, async (_event, taskId: string) => {
@@ -407,14 +463,8 @@ function registerIpcHandlers() {
     return { ok: true as const };
   });
 
-  ipcMain.handle(IPC_CHANNELS.SCAN_STORAGE, async (_event, tierId: number, rawPath: string) => {
-    ensureDesktopReady();
+  handleDatabaseOperation(IPC_CHANNELS.SCAN_STORAGE, async (tierId: number, rawPath: string) => {
     return scanDesktopTierStorage(tierId, rawPath);
-  });
-
-  ipcMain.handle(IPC_CHANNELS.BATCH_IMPORT_STORAGE_FOLDERS, async (_event, tierId: number, folderNames: string[]) => {
-    ensureDesktopReady();
-    return importDesktopTierFoldersAsActresses(tierId, folderNames);
   });
 
   ipcMain.handle(IPC_CHANNELS.SELECT_DATABASE_FILE, async () => {
@@ -449,13 +499,6 @@ function registerIpcHandlers() {
     }
     return { canceled: false as const, folderPath };
   });
-
-  ipcMain.handle(IPC_CHANNELS.OPEN_USER_DATA_FOLDER, async () => {
-    ensureDesktopReady();
-    const dir = app.getPath('userData');
-    await shell.openPath(dir);
-    return { ok: true as const };
-  });
 }
 
 function setupMainProcessDiagnostics() {
@@ -475,20 +518,30 @@ function setupMainProcessDiagnostics() {
   });
 }
 
-app.whenReady().then(() => {
-  setupMainProcessDiagnostics();
-  registerIpcHandlers();
-  createMainWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0];
+    if (!window) {
       createMainWindow();
+      return;
     }
+    if (window.isMinimized()) window.restore();
+    window.focus();
   });
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+  app.whenReady().then(() => {
+    setupMainProcessDiagnostics();
+    registerIpcHandlers();
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

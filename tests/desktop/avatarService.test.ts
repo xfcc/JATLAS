@@ -21,12 +21,28 @@ describe('avatar service', () => {
 
     const avatarPath = await copyAvatarToUserData(tempDir, sourcePath, 'Mikami Yua');
 
-    expect(avatarPath).toMatch(/avatars[/\\]mikami-yua-\d+\.jpg$/);
+    expect(avatarPath).toMatch(/avatars[/\\]mikami-yua-[a-f0-9-]{36}\.jpg$/);
     await expect(fs.readFile(avatarPath, 'utf8')).resolves.toBe('image-bytes');
   });
 
+  it('keeps copies separate when two selections happen at the same time', async () => {
+    const first = path.join(tempDir, 'first.jpg');
+    const second = path.join(tempDir, 'second.jpg');
+    await Promise.all([fs.writeFile(first, 'first'), fs.writeFile(second, 'second')]);
+    jest.spyOn(Date, 'now').mockReturnValue(1000);
+
+    const [firstAvatar, secondAvatar] = await Promise.all([
+      copyAvatarToUserData(tempDir, first, 'Example'),
+      copyAvatarToUserData(tempDir, second, 'Example'),
+    ]);
+
+    expect(firstAvatar).not.toBe(secondAvatar);
+    await expect(fs.readFile(firstAvatar, 'utf8')).resolves.toBe('first');
+    await expect(fs.readFile(secondAvatar, 'utf8')).resolves.toBe('second');
+  });
+
   it('downloads a Minnano avatar image into the app avatar directory', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
       headers: new Headers({ 'content-type': 'image/jpeg' }),
       arrayBuffer: async () => Buffer.from('remote-image'),
@@ -34,7 +50,8 @@ describe('avatar service', () => {
 
     const avatarPath = await downloadAvatarToUserData(tempDir, 'https://www.minnano-av.com/img/actress/832690.jpg', '奥田咲');
 
-    expect(avatarPath).toMatch(/avatars[/\\].+-\d+\.jpg$/);
+    expect(fetchMock).toHaveBeenCalledWith(expect.any(String), { signal: expect.any(AbortSignal) });
+    expect(avatarPath).toMatch(/avatars[/\\].+-[a-f0-9-]{36}\.jpg$/);
     await expect(fs.readFile(avatarPath, 'utf8')).resolves.toBe('remote-image');
   });
 });

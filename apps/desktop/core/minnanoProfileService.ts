@@ -16,6 +16,8 @@ export type MinnanoActressProfile = {
 };
 
 const MINNANO_BASE_URL = 'https://www.minnano-av.com';
+const MINNANO_PROFILE_PATH = /^\/actress\d+\.html$/i;
+const MINNANO_TIMEOUT_MS = 15_000;
 const MINNANO_HEADERS = {
   'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8,zh-CN;q=0.7',
   'User-Agent':
@@ -66,7 +68,7 @@ function normalizeMinnanoProfileUrl(rawUrl: string) {
   if (parsed.hostname !== 'www.minnano-av.com' && parsed.hostname !== 'minnano-av.com') {
     throw new Error('Minnano 页面地址必须来自 minnano-av.com。');
   }
-  if (!/^\/actress\d+\.html$/i.test(parsed.pathname)) {
+  if (!MINNANO_PROFILE_PATH.test(parsed.pathname)) {
     throw new Error('Minnano 页面地址必须是女优详情页，例如 https://www.minnano-av.com/actress832690.html。');
   }
   parsed.protocol = 'https:';
@@ -220,16 +222,36 @@ export function parseMinnanoActressProfileHtml(html: string, fallbackUrl: string
 }
 
 async function fetchMinnanoProfilePage(url: string) {
-  const response = await fetch(url, { headers: MINNANO_HEADERS });
+  const response = await fetch(url, { headers: MINNANO_HEADERS, signal: AbortSignal.timeout(MINNANO_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`Minnano 详情请求失败：${response.status} ${response.statusText}`.trim());
   }
   return parseMinnanoActressProfileHtml(await response.text(), response.url || url);
 }
 
+function normalizeSearchName(name: string) {
+  return name.normalize('NFKC').trim().replace(/\s+/g, ' ')
+    .replace(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]) (?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu, '$1');
+}
+
+function matchingSearchResultPaths(html: string, query: string) {
+  const matchingPaths = new Set<string>();
+  for (const [, row] of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const match = /<h2\b[^>]*>\s*<a\b[^>]*\bhref=["']\/?(actress\d+\.html)["'][^>]*>([\s\S]*?)<\/a>\s*<\/h2>/i.exec(row);
+    if (!match) continue;
+    const [, path, title] = match;
+    const alternateNames = Array.from(row.matchAll(/<p\b[^>]*\bclass=["']furi["'][^>]*>([\s\S]*?)<\/p>/gi))
+      .flatMap(([, value]) => cleanText(value).replace(/^[（(]|[）)]$/g, '').split(/[/、,，]/));
+    const names = [cleanText(title), ...alternateNames];
+    if (names.some((name) => normalizeSearchName(name).toLowerCase() === query.toLowerCase())) {
+      matchingPaths.add(path.toLowerCase());
+    }
+  }
+  return Array.from(matchingPaths);
+}
+
 export async function fetchMinnanoActressProfile(name: string, sourceUrl?: string): Promise<MinnanoActressProfile> {
-  const query = name.trim();
-  if (!query) {
+  if (!name.trim()) {
     throw new Error('请先填写演员名称。');
   }
 
@@ -238,23 +260,27 @@ export async function fetchMinnanoActressProfile(name: string, sourceUrl?: strin
     return fetchMinnanoProfilePage(directUrl);
   }
 
+  const query = normalizeSearchName(name);
   const url = `${MINNANO_BASE_URL}/search_result.php?search_scope=actress&search_word=${encodeURIComponent(query)}`;
-  const response = await fetch(url, { headers: MINNANO_HEADERS });
+  const response = await fetch(url, { headers: MINNANO_HEADERS, signal: AbortSignal.timeout(MINNANO_TIMEOUT_MS) });
 
   if (!response.ok) {
     throw new Error(`Minnano 请求失败：${response.status} ${response.statusText}`.trim());
   }
 
   const html = await response.text();
-  if (/<div[^>]+class=["']act-profile["']/i.test(html)) {
-    return parseMinnanoActressProfileHtml(html, response.url || url);
+  const resultUrl = new URL(response.url || url);
+  if (resultUrl.origin === MINNANO_BASE_URL && MINNANO_PROFILE_PATH.test(resultUrl.pathname)) {
+    return parseMinnanoActressProfileHtml(html, resultUrl.toString());
   }
 
-  const firstActressPath = firstMatch(html, /href=["']\/?(actress\d+\.html)["']/i);
-  if (!firstActressPath) {
-    return parseMinnanoActressProfileHtml(html, response.url || url);
+  const [matchedPath, secondMatch] = matchingSearchResultPaths(html, query);
+  if (secondMatch) {
+    throw new Error('Minnano 找到多位同名演员，请填写对应演员的 Minnano 网页地址后重试。');
+  }
+  if (!matchedPath) {
+    throw new Error('Minnano 没有找到姓名匹配的演员，请检查姓名，或填写 Minnano 网页地址后重试。');
   }
 
-  const profileUrl = `${MINNANO_BASE_URL}/${firstActressPath}`;
-  return fetchMinnanoProfilePage(profileUrl);
+  return fetchMinnanoProfilePage(`${MINNANO_BASE_URL}/${matchedPath}`);
 }

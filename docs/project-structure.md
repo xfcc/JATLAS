@@ -21,11 +21,11 @@ tags: [project-structure, github-boundary]
 │   ├── shared/                # 主进程与渲染层共享类型
 │   ├── tsconfig.electron.json
 │   └── vite.config.ts
+├── apps/marketing/            # JATLAS 产品宣传页（独立静态文件）
 ├── docs/                      # 可推送的项目说明与公开资料
 │   └── assets/screenshots/    # README 或发布说明可引用的截图
 ├── prisma/
 │   └── schema.prisma          # SQLite 数据结构定义
-├── scripts/                   # 构建、打包辅助脚本
 ├── tests/                     # 桌面端逻辑与通用工具测试
 ├── AGENTS.md                  # AI 协作规则
 ├── README.md                  # 人类读者入口
@@ -44,6 +44,12 @@ tags: [project-structure, github-boundary]
 
 根目录旧 `src/` 服务层已移除。业务逻辑不再双轨维护，新增代码应进入 `apps/desktop/` 下对应层级。
 
+## 宣传页预览与部署
+
+`apps/marketing/` 可独立作为静态站点托管。开发时从仓库根目录运行 `python3 -m http.server 4178 --bind 127.0.0.1 --directory apps/marketing`，在浏览器访问 `http://127.0.0.1:4178/`。宣传页的导览使用内置示例数据。发布新桌面版本时，同步检查页面标注的版本号和两条下载链接。
+
+在 Vercel 导入 `xfcc/JATLAS` 时，将 Root Directory 设为 `apps/marketing`，Production Branch 设为 `main`。该目录的 `vercel.json` 选择静态托管，跳过依赖安装和构建。宣传页直接链接到 GitHub Release 的 macOS 和 Windows 安装包。
+
 ## 本地保留但不推送
 
 以下目录和文件只用于本机开发、运行或交接，不进入 GitHub：
@@ -58,11 +64,12 @@ tags: [project-structure, github-boundary]
 
 ## 推送前检查
 
+开发环境使用 Node.js 20.19+（20.x）或 22.12+。首次检出后运行 `npm ci` 安装依赖并生成 Prisma Client。桌面端数据库和 Emby 连接在应用内设置。
+
 推送代码前建议执行：
 
 ```bash
-npm test -- --runInBand
-npm run desktop:build
+npm run verify
 git diff --check
 git status --short
 ```
@@ -71,7 +78,7 @@ git status --short
 
 ## 打包与发布边界
 
-`npm run desktop:pack:*` 会生成 `release/`。这些文件通常较大，不进入 Git 提交。
+`npm run desktop:pack:*` 会生成 `release/`。这些文件通常较大，不进入 Git 提交。Prisma CLI 用于开发时生成 Client。发布包携带生成后的 Client 和原生查询引擎，数据库初始化及迁移使用应用内的 SQLite 逻辑。
 
 发布流程应分开处理：
 

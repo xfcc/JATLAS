@@ -8,6 +8,13 @@ export const workspaceTabs: Array<{ key: WorkspaceTab; label: string }> = [
   { key: 'config', label: '配置' },
 ];
 
+export function parseTierLimitInput(input: string) {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const limit = Number(trimmed);
+  return Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : undefined;
+}
+
 export type AssetCategoryCard = {
   id: number;
   name: string;

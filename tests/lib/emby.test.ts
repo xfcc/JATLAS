@@ -22,7 +22,7 @@ describe('Emby Fetcher', () => {
     const count = await fetchActressCountFromEmby([embyPersonId]);
 
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining(`/emby/Items?Recursive=true&IncludeItemTypes=Movie%2CVideo&PersonIds=${embyPersonId}`),
+      expect.stringContaining(`/emby/Items?Recursive=true&IncludeItemTypes=Movie%2CVideo&PersonIds=${embyPersonId}&Limit=1`),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(count).toBe(42);
@@ -35,6 +35,15 @@ describe('Emby Fetcher', () => {
     });
 
     await expect(fetchActressCountFromEmby(['12345'])).resolves.toBe(0);
+  });
+
+  it('rejects a fractional count returned by Emby', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ TotalRecordCount: 2.5 }),
+    });
+
+    await expect(fetchActressCountFromEmby(['12345'])).rejects.toThrow('Emby 影片数量响应无效');
   });
 
   it('should reject if the fetch fails', async () => {
@@ -67,6 +76,26 @@ describe('Emby Fetcher', () => {
 
     await expect(fetchActressCountFromEmby(['p1', 'p2'])).rejects.toThrow('Emby 影片数量请求失败：503 Unavailable');
   });
+
+  it('times out if Emby sends headers but stalls while sending the JSON body', async () => {
+    jest.useFakeTimers();
+    try {
+      (global.fetch as jest.Mock).mockImplementation(async (_url, { signal }: { signal: AbortSignal }) => ({
+        ok: true,
+        json: () => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        }),
+      }));
+
+      const count = fetchActressCountFromEmby(['p1']);
+      const outcome = count.catch((error: Error) => error.message);
+      await jest.advanceTimersByTimeAsync(15_000);
+
+      await expect(Promise.race([outcome, Promise.resolve('still pending')])).resolves.toContain('Emby 请求超时');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('fetchEmbyIdsByName', () => {
@@ -96,5 +125,23 @@ describe('fetchEmbyIdsByName', () => {
   it('returns empty array for whitespace-only name without calling fetch', async () => {
     await expect(fetchEmbyIdsByName('   ')).resolves.toEqual([]);
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports an invalid response separately from an empty result', async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ Items: [] }) });
+
+    await expect(fetchEmbyIdsByName('Test Actor')).rejects.toThrow('Emby 人物搜索响应无效');
+    await expect(fetchEmbyIdsByName('Test Actor')).resolves.toEqual([]);
+  });
+
+  it('returns only nonempty, distinct person IDs', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ Items: [{ Id: '' }, { Id: '   ' }, { Id: 'p1' }, { Id: 'p1' }] }),
+    });
+
+    await expect(fetchEmbyIdsByName('Test Actor')).resolves.toEqual(['p1']);
   });
 });

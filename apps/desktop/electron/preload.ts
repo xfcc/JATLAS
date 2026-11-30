@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcInvokeMap } from '../shared/ipc';
 
+// Sandboxed preload cannot require local modules at runtime. Check its channel map against the main process at compile time.
 const IPC_CHANNELS = {
-  HEALTH_SNAPSHOT: 'desktop:health-snapshot',
   GET_BOOTSTRAP_STATE: 'desktop:get-bootstrap-state',
   GET_DEFAULT_DATABASE_FILE: 'desktop:get-default-database-file',
   SAVE_CONFIG_AND_INIT: 'desktop:save-config-and-init',
@@ -12,6 +12,8 @@ const IPC_CHANNELS = {
   SAVE_RUNTIME_CONFIG: 'desktop:save-runtime-config',
   LIST_TIERS: 'desktop:list-tiers',
   LIST_ACTRESSES: 'desktop:list-actresses',
+  SEARCH_ACTRESSES: 'desktop:search-actresses',
+  GET_ACTRESS: 'desktop:get-actress',
   CREATE_ACTRESS: 'desktop:create-actress',
   UPDATE_ACTRESS: 'desktop:update-actress',
   DELETE_ACTRESS: 'desktop:delete-actress',
@@ -29,14 +31,11 @@ const IPC_CHANNELS = {
   GET_SYNC_TASK: 'desktop:get-sync-task',
   CANCEL_SYNC_TASK: 'desktop:cancel-sync-task',
   SCAN_STORAGE: 'desktop:scan-storage',
-  BATCH_IMPORT_STORAGE_FOLDERS: 'desktop:batch-import-storage-folders',
   SELECT_DATABASE_FILE: 'desktop:select-database-file',
   SELECT_STORAGE_FOLDER: 'desktop:select-storage-folder',
-  OPEN_USER_DATA_FOLDER: 'desktop:open-user-data-folder',
-} as const;
+} as const satisfies typeof import('../shared/ipc').IPC_CHANNELS;
 
-type DesktopApi = {
-  getHealthSnapshot: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.HEALTH_SNAPSHOT]['result']>;
+export type DesktopApi = {
   getBootstrapState: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.GET_BOOTSTRAP_STATE]['result']>;
   getDefaultDatabaseFile: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.GET_DEFAULT_DATABASE_FILE]['result']>;
   saveConfigAndInit: (
@@ -50,8 +49,10 @@ type DesktopApi = {
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SAVE_RUNTIME_CONFIG]['result']>;
   listTiers: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_TIERS]['result']>;
   listActresses: (
-    query?: IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['args'][0],
+    ...args: IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['args']
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['result']>;
+  searchActresses: (query: string) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SEARCH_ACTRESSES]['result']>;
+  getActress: (id: number) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.GET_ACTRESS]['result']>;
   createActress: (
     input: IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['args'][0],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['result']>;
@@ -95,7 +96,7 @@ type DesktopApi = {
     folderNames: IpcInvokeMap[typeof IPC_CHANNELS.START_STORAGE_IMPORT]['args'][1],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.START_STORAGE_IMPORT]['result']>;
   getSyncTask: (
-    taskId: IpcInvokeMap[typeof IPC_CHANNELS.GET_SYNC_TASK]['args'][0],
+    ...args: IpcInvokeMap[typeof IPC_CHANNELS.GET_SYNC_TASK]['args']
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.GET_SYNC_TASK]['result']>;
   cancelSyncTask: (
     taskId: IpcInvokeMap[typeof IPC_CHANNELS.CANCEL_SYNC_TASK]['args'][0],
@@ -104,17 +105,11 @@ type DesktopApi = {
     tierId: IpcInvokeMap[typeof IPC_CHANNELS.SCAN_STORAGE]['args'][0],
     path: IpcInvokeMap[typeof IPC_CHANNELS.SCAN_STORAGE]['args'][1],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SCAN_STORAGE]['result']>;
-  batchImportStorageFolders: (
-    tierId: IpcInvokeMap[typeof IPC_CHANNELS.BATCH_IMPORT_STORAGE_FOLDERS]['args'][0],
-    folderNames: IpcInvokeMap[typeof IPC_CHANNELS.BATCH_IMPORT_STORAGE_FOLDERS]['args'][1],
-  ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.BATCH_IMPORT_STORAGE_FOLDERS]['result']>;
   selectDatabaseFile: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SELECT_DATABASE_FILE]['result']>;
   selectStorageFolder: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SELECT_STORAGE_FOLDER]['result']>;
-  openUserDataFolder: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.OPEN_USER_DATA_FOLDER]['result']>;
 };
 
 const desktopApi: DesktopApi = {
-  getHealthSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_SNAPSHOT),
   getBootstrapState: () => ipcRenderer.invoke(IPC_CHANNELS.GET_BOOTSTRAP_STATE),
   getDefaultDatabaseFile: () => ipcRenderer.invoke(IPC_CHANNELS.GET_DEFAULT_DATABASE_FILE),
   saveConfigAndInit: (config) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_CONFIG_AND_INIT, config),
@@ -123,7 +118,9 @@ const desktopApi: DesktopApi = {
   getRuntimeConfig: () => ipcRenderer.invoke(IPC_CHANNELS.GET_RUNTIME_CONFIG),
   saveRuntimeConfig: (config) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_RUNTIME_CONFIG, config),
   listTiers: () => ipcRenderer.invoke(IPC_CHANNELS.LIST_TIERS),
-  listActresses: (query) => ipcRenderer.invoke(IPC_CHANNELS.LIST_ACTRESSES, query),
+  listActresses: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIST_ACTRESSES, ...args),
+  searchActresses: (query) => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_ACTRESSES, query),
+  getActress: (id) => ipcRenderer.invoke(IPC_CHANNELS.GET_ACTRESS, id),
   createActress: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_ACTRESS, input),
   updateActress: (id, input) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_ACTRESS, id, input),
   deleteActress: (id) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_ACTRESS, id),
@@ -138,14 +135,11 @@ const desktopApi: DesktopApi = {
   startSyncMovieCounts: (ids) => ipcRenderer.invoke(IPC_CHANNELS.START_SYNC_MOVIE_COUNTS, ids),
   startTierVideoSync: (tierId) => ipcRenderer.invoke(IPC_CHANNELS.START_TIER_VIDEO_SYNC, tierId),
   startStorageImport: (tierId, folderNames) => ipcRenderer.invoke(IPC_CHANNELS.START_STORAGE_IMPORT, tierId, folderNames),
-  getSyncTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.GET_SYNC_TASK, taskId),
+  getSyncTask: (...args) => ipcRenderer.invoke(IPC_CHANNELS.GET_SYNC_TASK, ...args),
   cancelSyncTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.CANCEL_SYNC_TASK, taskId),
   scanStorage: (tierId, path) => ipcRenderer.invoke(IPC_CHANNELS.SCAN_STORAGE, tierId, path),
-  batchImportStorageFolders: (tierId, folderNames) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BATCH_IMPORT_STORAGE_FOLDERS, tierId, folderNames),
   selectDatabaseFile: () => ipcRenderer.invoke(IPC_CHANNELS.SELECT_DATABASE_FILE),
   selectStorageFolder: () => ipcRenderer.invoke(IPC_CHANNELS.SELECT_STORAGE_FOLDER),
-  openUserDataFolder: () => ipcRenderer.invoke(IPC_CHANNELS.OPEN_USER_DATA_FOLDER),
 };
 
 contextBridge.exposeInMainWorld('desktopApi', desktopApi);

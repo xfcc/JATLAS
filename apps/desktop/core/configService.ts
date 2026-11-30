@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -40,11 +41,16 @@ async function loadConfigFile(configPath: string): Promise<DesktopRuntimeConfig 
 }
 
 async function writeConfigFile(configPath: string, config: DesktopRuntimeConfig) {
-  const tempPath = `${configPath}.tmp`;
+  const tempPath = `${configPath}.${randomUUID()}.tmp`;
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(tempPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tempPath, configPath);
-  await fs.chmod(configPath, 0o600);
+  const content = JSON.stringify(config, null, 2);
+  try {
+    await fs.writeFile(tempPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await fs.rename(tempPath, configPath);
+  } catch (error) {
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function loadDesktopRuntimeConfig(userDataPath: string): Promise<DesktopRuntimeConfig | null> {

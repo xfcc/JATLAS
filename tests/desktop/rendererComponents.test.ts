@@ -33,7 +33,10 @@ describe('renderer components', () => {
   it('gives repeated category actions distinct accessible names', () => {
     const html = renderToStaticMarkup(React.createElement(SettingsPage, {
       databasePath: '/tmp/jatlas.db', themeMode: 'dark', embyServerUrl: '', embyApiKey: '', saving: false,
-      submitting: false, tiers: [{ id: 1, name: '核心收藏', video_limit: 80, total_video_limit: 200, status: 'active', actressCount: 2 }],
+      submitting: false, tiers: [
+        { id: 1, name: '核心收藏', video_limit: 80, total_video_limit: 0, status: 'active', actressCount: 2 },
+        { id: 2, name: '待整理', video_limit: 20, total_video_limit: null, status: 'active', actressCount: 3 },
+      ],
       tierStoragePaths: {}, onSelectDatabase: () => undefined, onThemeChange: () => undefined,
       onEmbyServerUrlChange: () => undefined, onEmbyApiKeyChange: () => undefined, onSave: () => undefined,
       onCreateTier: () => undefined, onEditTier: () => undefined, onDeleteTier: () => undefined,
@@ -41,6 +44,8 @@ describe('renderer components', () => {
 
     expect(html).toContain('aria-label="编辑分类 核心收藏"');
     expect(html).toContain('aria-label="删除分类 核心收藏"');
+    expect(html).toContain('<td>核心收藏</td><td>80</td><td>0</td>');
+    expect(html).toContain('<td>待整理</td><td>20</td><td>自动</td>');
   });
 
   it('keeps task controls inside the right activity log pane', () => {

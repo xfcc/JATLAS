@@ -1,4 +1,4 @@
-import { buildAssetCategoryCards, workspaceTabs } from '../../apps/desktop/renderer/src/workspaceNavigation';
+import { buildAssetCategoryCards, parseTierLimitInput, workspaceTabs } from '../../apps/desktop/renderer/src/workspaceNavigation';
 
 describe('workspace navigation', () => {
   it('uses asset-centered top-level tabs', () => {
@@ -62,5 +62,14 @@ describe('workspace navigation', () => {
 
     expect(card.healthyCapacity).toBe(300);
     expect(card.usageText).toBe('50.0%');
+  });
+
+  it('keeps a blank category limit automatic as actress count grows and preserves an explicit zero', () => {
+    const automaticLimit = parseTierLimitInput(' ');
+    expect(automaticLimit).toBeNull();
+    const tier = { id: 1, name: 'A', video_limit: 50, total_video_limit: automaticLimit ?? null, status: 'active', actressCount: 0 };
+    expect(buildAssetCategoryCards({ tiers: [tier], distribution: [] })[0].healthyCapacity).toBe(0);
+    expect(buildAssetCategoryCards({ tiers: [{ ...tier, actressCount: 2 }], distribution: [] })[0].healthyCapacity).toBe(100);
+    expect(parseTierLimitInput('0')).toBe(0);
   });
 });

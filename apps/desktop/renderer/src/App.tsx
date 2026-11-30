@@ -3,6 +3,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -10,6 +11,7 @@ import type { DesktopBootstrapState } from '../../core/bootstrapService';
 import type {
   DesktopActress,
   DesktopActressInput,
+  DesktopActressSearchResult,
   DesktopAssetLogChartRow,
   DesktopDashboardStats,
   DesktopTier,
@@ -42,7 +44,9 @@ import {
   type RuntimeSettingChange,
   type TierLogEntry,
 } from './activityLogFormatting';
+import { countPendingActressFields } from './actressDraft';
 import { formatActressAge, formatActressCareerDuration } from './actressProfileMetrics';
+import { localImageSrc } from './avatarImage';
 import {
   assetHealthLabel,
   getAssetHealthStatus,
@@ -52,22 +56,26 @@ import {
 } from './assetHealth';
 import { getBootstrapFailureMessage } from './bootstrapState';
 import { ActivityLogPane } from './components/ActivityLogPane';
+import { ActressEditorToolbar } from './components/ActressEditorToolbar';
 import { ActressNameCell } from './components/ActressNameCell';
 import { AssetsOverview } from './components/AssetsOverview';
+import { GlobalActressSearch } from './components/GlobalActressSearch';
 import { IntroPage } from './components/IntroPage';
 import { SettingsPage } from './components/SettingsPage';
 import { assetMetricCopy } from './metricCopy';
-import { clampFunctionPaneWidth, defaultFunctionPaneWidth } from './splitPaneState';
+import { defaultLogPaneWidth, getSplitPaneWidths, workspaceSplitterWidth } from './splitPaneState';
+import { getScannedFolders, type StorageScanSnapshot } from './storageScanState';
+import { getRetryableSyncTask, isTaskTerminal, trackDesktopTask } from './taskTracking';
 import { formatActivityTerminalLines, type ActivitySnapshot } from './activityTerminalFormatting';
 import {
   desktopThemeAttribute,
   normalizeDesktopThemeMode,
   type DesktopThemeMode,
 } from './terminalTheme';
-import { buildAssetCategoryCards, workspaceTabs, type WorkspaceTab } from './workspaceNavigation';
+import { buildAssetCategoryCards, parseTierLimitInput, workspaceTabs, type WorkspaceTab } from './workspaceNavigation';
 
 type EditorView =
-  | { kind: 'actress'; id: number | null; returnTierId?: number }
+  | { kind: 'actress'; id: number | null; returnTierId?: number; returnToSearch?: boolean }
   | { kind: 'tier'; id: number | null }
   | { kind: 'tier-detail'; id: number }
   | null;
@@ -87,19 +95,17 @@ function databasePathFromUrl(databaseUrl: string) {
   return databaseUrl.startsWith('file:') ? databaseUrl.slice('file:'.length) : databaseUrl;
 }
 
+async function readDefaultDatabaseFile(configPath: string) {
+  const defaultFile = await window.desktopApi.getDefaultDatabaseFile().catch(() => null);
+  const databaseUrl = defaultFile?.databaseUrl ?? defaultDatabaseUrlFromConfigPath(configPath);
+  return { databaseUrl, filePath: defaultFile?.filePath ?? databasePathFromUrl(databaseUrl) };
+}
+
 function parseCommaSeparatedValues(value: string) {
   return value
     .split(',')
     .map((v) => v.trim())
     .filter(Boolean);
-}
-
-function localImageSrc(filePath: string) {
-  const trimmed = filePath.trim();
-  if (!trimmed) return '';
-  const normalized = trimmed.replace(/\\/g, '/');
-  const fileUrl = normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
-  return encodeURI(fileUrl);
 }
 
 function compactTierStoragePaths(paths: Record<string, string>) {
@@ -109,10 +115,6 @@ function compactTierStoragePaths(paths: Record<string, string>) {
       .filter(([, value]) => value.length > 0),
   );
   return Object.keys(clean).length > 0 ? clean : undefined;
-}
-
-function isTaskTerminal(t: TaskState) {
-  return t.phase === 'completed' || t.phase === 'cancelled' || t.phase === 'failed';
 }
 
 function normalizeTaskEvent(event: NonNullable<TaskState['events']>[number], fallbackIndex: number): TaskActivityEvent {
@@ -405,9 +407,13 @@ export function App() {
   const [storageRootPath, setStorageRootPath] = useState('');
   const [tierStoragePaths, setTierStoragePaths] = useState<Record<string, string>>({});
   const [runtimeConfigBaseline, setRuntimeConfigBaseline] = useState<DesktopRuntimeConfig | null>(null);
+  const activeDatabaseUrlRef = useRef<string | null>(null);
   const [tiers, setTiers] = useState<DesktopTier[]>([]);
   const [actresses, setActresses] = useState<DesktopActress[]>([]);
   const [query, setQuery] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [locatedActressId, setLocatedActressId] = useState<number | null>(null);
+  const savedActressRow = useRef<DesktopActress | null>(null);
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState('');
@@ -427,9 +433,37 @@ export function App() {
   const [avatarPathInput, setAvatarPathInput] = useState('');
   const [profileTagsInput, setProfileTagsInput] = useState('');
   const [minnanoFetching, setMinnanoFetching] = useState(false);
+  const actressFormRevision = useRef(0);
+  const [savedActressDraft, setSavedActressDraft] = useState<DesktopActressInput | null>(null);
+  const [actressFeedback, setActressFeedback] = useState('');
+  const actressDraft: DesktopActressInput = {
+    name: name.trim(),
+    tierId,
+    video_count: Number(videoCount) || 0,
+    embyIds: parseCommaSeparatedValues(embyIdsInput),
+    roman: romanInput,
+    aliases: parseCommaSeparatedValues(aliasesInput),
+    birthday: birthdayInput,
+    cup: cupInput,
+    bust: bustInput,
+    waist: waistInput,
+    hip: hipInput,
+    career_from: careerFromInput,
+    career_to: careerToInput,
+    minnano_url: minnanoUrlInput,
+    avatar_path: avatarPathInput,
+    tags: parseCommaSeparatedValues(profileTagsInput),
+  };
+  const pendingActressFields = savedActressDraft ? countPendingActressFields(savedActressDraft, actressDraft) : 0;
 
   const [tab, setTab] = useState<WorkspaceTab>('assets');
   const [editorView, setEditorView] = useState<EditorView>(null);
+  const actressListTierId = editorView?.kind === 'tier-detail'
+    ? editorView.id
+    : editorView?.kind === 'actress' ? editorView.returnTierId : undefined;
+  const actressListTierRef = useRef(actressListTierId);
+  actressListTierRef.current = actressListTierId;
+  const actressListRequest = useRef(0);
   const [dashboardStats, setDashboardStats] = useState<DesktopDashboardStats | null>(null);
   const [assetChart, setAssetChart] = useState<DesktopAssetLogChartRow[] | null>(null);
 
@@ -439,17 +473,20 @@ export function App() {
   const [tierTotalLimitRaw, setTierTotalLimitRaw] = useState('');
 
   const [syncTaskState, setSyncTaskState] = useState<TaskState | null>(null);
-  const pollRef = useRef<number | null>(null);
+  const pollRef = useRef<(() => void) | null>(null);
+  const startingTaskRef = useRef(false);
+  const [startingTask, setStartingTask] = useState(false);
   const [activePollingTaskId, setActivePollingTaskId] = useState<string | null>(null);
   const [activityHistory, setActivityHistory] = useState<ActivitySnapshot[]>([]);
   const archivedTaskIdsRef = useRef<Set<string>>(new Set());
   const [isLogPaneOpen, setIsLogPaneOpen] = useState(false);
-  const [functionPaneWidth, setFunctionPaneWidth] = useState(() =>
-    defaultFunctionPaneWidth({ viewportWidth: typeof window === 'undefined' ? 1280 : window.innerWidth }),
-  );
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [preferredLogPaneWidth, setPreferredLogPaneWidth] = useState(defaultLogPaneWidth);
+  const { logPaneWidth, functionPaneWidth, minFunctionPaneWidth, maxFunctionPaneWidth } =
+    getSplitPaneWidths(viewportWidth, preferredLogPaneWidth);
 
   const [storagePathInput, setStoragePathInput] = useState('');
-  const [storageFolders, setStorageFolders] = useState<string[] | null>(null);
+  const [storageScan, setStorageScan] = useState<StorageScanSnapshot | null>(null);
   const [tierActressSortKey, setTierActressSortKey] = useState<ActressSortKey>('video_count');
   const [tierActressSortDirection, setTierActressSortDirection] = useState<SortDirection>('desc');
   const activityLogBodyRef = useRef<HTMLDivElement | null>(null);
@@ -458,10 +495,8 @@ export function App() {
   const tempIdRef = useRef(-1);
 
   const stopPoll = () => {
-    if (pollRef.current != null) {
-      window.clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
+    pollRef.current?.();
+    pollRef.current = null;
   };
 
   useEffect(() => () => stopPoll(), []);
@@ -474,10 +509,21 @@ export function App() {
     operationPaneBodyRef.current?.scrollTo({ top: 0 });
   }, [tab, editorView?.kind, editorView?.id]);
 
+  const canSearchActresses = !saving && !submitting && (!editorView || editorView.kind === 'tier-detail');
+
   useEffect(() => {
-    const onResize = () => {
-      setFunctionPaneWidth((width) => clampFunctionPaneWidth(width, { viewportWidth: window.innerWidth }));
+    const onSearchShortcut = (event: KeyboardEvent) => {
+      if (!canSearchActresses || event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setGlobalSearchOpen(true);
     };
+    if (!bootstrap?.initialized) return;
+    window.addEventListener('keydown', onSearchShortcut);
+    return () => window.removeEventListener('keydown', onSearchShortcut);
+  }, [bootstrap?.initialized, canSearchActresses]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -499,12 +545,6 @@ export function App() {
     appendActivity(taskToActivitySnapshot(task, id));
   };
 
-  const matchesCurrentQuery = (value: string) => {
-    const q = query.trim();
-    if (!q) return true;
-    return value.toLocaleLowerCase().includes(q.toLocaleLowerCase());
-  };
-
   useEffect(() => {
     if (tiers.length === 0) return;
     const first = tiers[0].id;
@@ -512,6 +552,24 @@ export function App() {
   }, [tiers]);
 
   const applyRuntimeConfigState = (config: DesktopRuntimeConfig) => {
+    if (activeDatabaseUrlRef.current !== null && activeDatabaseUrlRef.current !== config.databaseUrl) {
+      stopPoll();
+      setActivePollingTaskId(null);
+      setSyncTaskState(null);
+      setActivityHistory([]);
+      archivedTaskIdsRef.current.clear();
+      setEditorView(null);
+      setGlobalSearchOpen(false);
+      setLocatedActressId(null);
+      setEditingId(null);
+      setQuery('');
+      setStorageScan(null);
+      setTiers([]);
+      setActresses([]);
+      setDashboardStats(null);
+      setAssetChart(null);
+    }
+    activeDatabaseUrlRef.current = config.databaseUrl;
     setDatabaseUrl(config.databaseUrl);
     setSelectedDatabasePath(databasePathFromUrl(config.databaseUrl));
     setEmbyServerUrl(config.embyServerUrl ?? '');
@@ -523,56 +581,76 @@ export function App() {
   };
 
   useEffect(() => {
-    void (async () => {
+    let cancelled = false;
+    const loadBootstrapState = async () => {
       const state = await window.desktopApi.getBootstrapState();
-      setBootstrap(state);
+      if (cancelled) return;
       const bootstrapFailure = getBootstrapFailureMessage(state);
       if (bootstrapFailure) {
         setError(bootstrapFailure);
       }
       if (!state.configured && state.configPath) {
-        const defaultFile = await window.desktopApi.getDefaultDatabaseFile().catch(() => null);
-        const defaultUrl = defaultFile?.databaseUrl ?? defaultDatabaseUrlFromConfigPath(state.configPath);
-        const defaultPath = defaultFile?.filePath ?? databasePathFromUrl(defaultUrl);
-        setDefaultDatabaseUrl(defaultUrl);
-        setDefaultDatabasePath(defaultPath);
-        setDatabaseUrl((current) => current === initialDatabaseUrl ? defaultUrl : current);
+        const defaultFile = await readDefaultDatabaseFile(state.configPath);
+        if (cancelled) return;
+        setDefaultDatabaseUrl(defaultFile.databaseUrl);
+        setDefaultDatabasePath(defaultFile.filePath);
+        setDatabaseUrl((current) => current === initialDatabaseUrl ? defaultFile.databaseUrl : current);
       }
       if (state.configured && state.initialized) {
         const config = await window.desktopApi.getRuntimeConfig();
-        if (config) {
+        if (!cancelled && config) {
           applyRuntimeConfigState(config);
         }
       }
-    })();
+      if (!cancelled) setBootstrap(state);
+    };
+    void loadBootstrapState().catch((e) => {
+      if (!cancelled) setError(e instanceof Error ? e.message : '读取桌面配置失败。');
+    });
+    return () => { cancelled = true; };
   }, []);
 
-  const loadWorkspaceData = async (q?: string) => {
-    const [nextTiers, nextActresses] = await Promise.all([
-      window.desktopApi.listTiers(),
-      window.desktopApi.listActresses(q),
-    ]);
-    setTiers(nextTiers);
-    setActresses(nextActresses);
-    if (nextTiers.length > 0 && !nextTiers.find((t) => t.id === tierId)) {
-      setTierId(nextTiers[0].id);
-    }
+  const loadTierActresses = async (id: number) => {
+    const sourceDatabase = activeDatabaseUrlRef.current;
+    const request = ++actressListRequest.current;
+    const rows = await window.desktopApi.listActresses(undefined, id);
+    if (activeDatabaseUrlRef.current !== sourceDatabase ||
+        actressListTierRef.current !== id ||
+        actressListRequest.current !== request) return;
+    setActresses(rows);
   };
 
   const loadDashboardData = async () => {
+    const sourceDatabase = activeDatabaseUrlRef.current;
     const [stats, chart] = await Promise.all([
       window.desktopApi.getDashboard(),
       window.desktopApi.getAssetLogChart(),
     ]);
+    if (activeDatabaseUrlRef.current !== sourceDatabase) return;
     setDashboardStats(stats);
     setAssetChart(chart);
   };
 
   const loadTiersOnly = async () => {
+    const sourceDatabase = activeDatabaseUrlRef.current;
     const nextTiers = await window.desktopApi.listTiers();
+    if (activeDatabaseUrlRef.current !== sourceDatabase) return;
     setTiers(nextTiers);
-    if (nextTiers.length > 0 && !nextTiers.find((t) => t.id === tierId)) {
-      setTierId(nextTiers[0].id);
+  };
+
+  const refreshAssetData = async () => {
+    const sourceDatabase = activeDatabaseUrlRef.current;
+    try {
+      const id = actressListTierRef.current;
+      await Promise.all([
+        loadTiersOnly(),
+        loadDashboardData(),
+        id !== undefined ? loadTierActresses(id) : undefined,
+      ]);
+    } catch (e) {
+      if (sourceDatabase === activeDatabaseUrlRef.current) {
+        appendActivity(createSimpleActivity('刷新资产数据', e instanceof Error ? e.message : '刷新资产数据失败', 'error'));
+      }
     }
   };
 
@@ -583,7 +661,7 @@ export function App() {
     void (async () => {
       try {
         if (tab === 'assets') {
-          await Promise.all([loadWorkspaceData(), loadDashboardData()]);
+          await Promise.all([loadTiersOnly(), loadDashboardData()]);
         } else if (tab === 'config') {
           await loadTiersOnly();
         }
@@ -592,6 +670,16 @@ export function App() {
       }
     })();
   }, [bootstrap?.configured, bootstrap?.initialized, tab]);
+
+  useEffect(() => {
+    if (!bootstrap?.initialized || actressListTierId === undefined) return;
+    const sourceDatabase = activeDatabaseUrlRef.current;
+    void loadTierActresses(actressListTierId).catch((e) => {
+      if (sourceDatabase === activeDatabaseUrlRef.current && actressListTierRef.current === actressListTierId) {
+        appendActivity(createSimpleActivity('加载分类演员', e instanceof Error ? e.message : '加载分类演员失败', 'error'));
+      }
+    });
+  }, [bootstrap?.initialized, actressListTierId]);
 
   const beginPollTask = (taskId: string) => {
     stopPoll();
@@ -608,28 +696,29 @@ export function App() {
       startedAt: new Date().toISOString(),
       events: [],
     });
-    const tick = async () => {
-      try {
-        const t = await window.desktopApi.getSyncTask(taskId);
+    const onTrackingError = (detail: string) => {
+      stopPoll();
+      setActivePollingTaskId(null);
+      setSyncTaskState(null);
+      appendActivity(createSimpleActivity('读取后台任务状态', detail, 'error'));
+    };
+    pollRef.current = trackDesktopTask(
+      (eventCount) => window.desktopApi.getSyncTask(taskId, eventCount),
+      (t) => {
+        if (!t) {
+          onTrackingError('找不到后台任务。');
+          return;
+        }
         setSyncTaskState(t);
-        if (!t) return;
         if (isTaskTerminal(t)) {
           stopPoll();
           setActivePollingTaskId(null);
           archiveTaskActivity(t, taskId);
-          const reloadActresses =
-            editorView?.kind === 'tier-detail'
-              ? window.desktopApi.listActresses().then((rows) => setActresses(rows))
-              : loadWorkspaceData(query);
-          await Promise.all([reloadActresses, loadDashboardData(), loadTiersOnly()]);
+          void refreshAssetData();
         }
-      } catch {
-        stopPoll();
-        setActivePollingTaskId(null);
-      }
-    };
-    void tick();
-    pollRef.current = window.setInterval(() => void tick(), 450);
+      },
+      (e) => onTrackingError(e instanceof Error ? e.message : '读取后台任务状态失败。'),
+    );
   };
 
   const onCancelSyncTask = async () => {
@@ -643,126 +732,113 @@ export function App() {
     }
   };
 
-  const onRetryFailedTierSync = async () => {
-    const ids = (syncTaskState?.events ?? [])
-      .filter((e) => e.result === 'error')
-      .map((e) => e.actressId)
-      .filter((id): id is number => typeof id === 'number');
-    if (ids.length === 0) return;
+  const startTrackedTask = async (title: string, start: () => Promise<{ taskId: string } | null>) => {
+    if (startingTaskRef.current || pollRef.current) return;
+    startingTaskRef.current = true;
+    setStartingTask(true);
     setError(null);
     try {
-      const { taskId } =
-        syncTaskState?.kind === 'emby-id-sync'
-          ? await window.desktopApi.startSyncEmbyIds(ids)
-          : await window.desktopApi.startSyncMovieCounts(ids);
-      beginPollTask(taskId);
+      const started = await start();
+      if (started) beginPollTask(started.taskId);
     } catch (e) {
-      appendActivity(createSimpleActivity('重试失败项', e instanceof Error ? e.message : '重试失败', 'error'));
+      appendActivity(createSimpleActivity(title, e instanceof Error ? e.message : `${title}失败`, 'error'));
+    } finally {
+      startingTaskRef.current = false;
+      setStartingTask(false);
     }
   };
 
-  const getCachedTierStoragePath = (id: number) => tierStoragePaths[String(id)] ?? storageRootPath;
+  const onRetryFailedTierSync = () => {
+    if (!retryableSyncTask) return;
+    const { kind, ids } = retryableSyncTask;
+    return startTrackedTask('重试失败项', () => kind === 'emby-id-sync'
+      ? window.desktopApi.startSyncEmbyIds(ids)
+      : window.desktopApi.startSyncMovieCounts(ids));
+  };
 
-  const runtimeConfigWithPaths = (
-    paths: Record<string, string>,
-    nextThemeMode: DesktopThemeMode = themeMode,
-  ): DesktopRuntimeConfig => ({
+  const runtimeConfigDraft = (): DesktopRuntimeConfig => ({
     dbMode: 'sqlite',
     databaseUrl,
     embyServerUrl: embyServerUrl.trim() || undefined,
     embyApiKey: embyApiKey.trim() || undefined,
-    themeMode: nextThemeMode,
-    tierStoragePaths: compactTierStoragePaths(paths),
+    themeMode,
+    tierStoragePaths: compactTierStoragePaths(tierStoragePaths),
     storageRootPath: storageRootPath.trim() || undefined,
   });
 
-  const getActressIdsForTier = async (id: number) => {
-    const rows = await window.desktopApi.listActresses();
-    setActresses(rows);
-    return rows.filter((row) => row.tierId === id).map((row) => row.id);
+  const requirePersistedRuntimeConfig = async () => {
+    const config = runtimeConfigBaseline ?? await window.desktopApi.getRuntimeConfig();
+    if (!config) throw new Error('无法读取已保存的桌面配置。');
+    return config;
   };
 
-  const onTierSyncEmbyIds = async (id: number) => {
-    setError(null);
-    try {
-      const ids = await getActressIdsForTier(id);
+  const discardPendingProfileLookup = () => {
+    actressFormRevision.current += 1;
+    setMinnanoFetching(false);
+  };
+
+  const onTierSyncEmbyIds = (id: number) => {
+    return startTrackedTask('批量补全 Emby ID', async () => {
+      const rows = await window.desktopApi.listActresses(undefined, id);
+      const ids = rows.map((row) => row.id);
       if (ids.length === 0) {
         appendActivity(createSimpleActivity('批量补全 Emby ID', '当前分类下没有演员。', 'skipped'));
-        return;
+        return null;
       }
-      const { taskId } = await window.desktopApi.startSyncEmbyIds(ids);
-      beginPollTask(taskId);
-    } catch (e) {
-      appendActivity(createSimpleActivity('批量补全 Emby ID', e instanceof Error ? e.message : '同步 Emby ID 失败', 'error'));
-    }
+      return window.desktopApi.startSyncEmbyIds(ids);
+    });
   };
 
-  const onTierBulkVideoSync = async (id: number) => {
-    setError(null);
-    try {
-      const { taskId } = await window.desktopApi.startTierVideoSync(id);
-      beginPollTask(taskId);
-    } catch (e) {
-      appendActivity(createSimpleActivity('批量刷新影片数量', e instanceof Error ? e.message : '分类同步失败', 'error'));
-    }
-  };
+  const onTierBulkVideoSync = (id: number) =>
+    startTrackedTask('批量刷新影片数量', () => window.desktopApi.startTierVideoSync(id));
 
-  const onRefreshActressVideoCount = async (id: number) => {
-    setError(null);
-    try {
-      const { taskId } = await window.desktopApi.startSyncMovieCounts([id]);
-      beginPollTask(taskId);
-    } catch (e) {
-      appendActivity(createSimpleActivity('刷新影片数量', e instanceof Error ? e.message : '刷新影片数量失败', 'error'));
-    }
-  };
+  const onRefreshActressVideoCount = (id: number) =>
+    startTrackedTask('刷新影片数量', () => window.desktopApi.startSyncMovieCounts([id]));
 
   const persistTierStoragePath = async (id: number, rawValue: string) => {
-    const nextPaths = { ...tierStoragePaths };
+    const config = await requirePersistedRuntimeConfig();
+    const nextPaths = { ...config.tierStoragePaths };
     const value = rawValue.trim();
     if (value) {
       nextPaths[String(id)] = value;
     } else {
       delete nextPaths[String(id)];
     }
-    const saved = await window.desktopApi.saveRuntimeConfig(runtimeConfigWithPaths(nextPaths));
+    const saved = await window.desktopApi.saveRuntimeConfig({ ...config, tierStoragePaths: compactTierStoragePaths(nextPaths) });
     const savedPaths = saved.tierStoragePaths ?? {};
     setTierStoragePaths(savedPaths);
     setRuntimeConfigBaseline(saved);
     return savedPaths;
   };
 
-  const onScanStorage = async (id: number) => {
-    if (!storagePathInput.trim()) {
+  const onScanStorage = async () => {
+    if (!activeScanSource?.path) {
       setError('请输入存储目录路径。');
       return;
     }
     setLoading(true);
     setError(null);
-    setStorageFolders(null);
+    setStorageScan(null);
     try {
-      const result = await window.desktopApi.scanStorage(id, storagePathInput);
-      setStorageFolders(result.folders);
+      const result = await window.desktopApi.scanStorage(activeScanSource.tierId, activeScanSource.path);
+      if (activeScanSource.databaseUrl !== activeDatabaseUrlRef.current) return;
+      setStorageScan({ source: activeScanSource, folders: result.folders });
       appendActivity(createStorageScanActivity(result.folders, result.resolvedPath, activeTierDetail ? `${activeTierDetail.name} 分类` : undefined));
     } catch (e) {
-      appendActivity(createSimpleActivity('扫描存储地址', e instanceof Error ? e.message : '扫描失败', 'error'));
+      if (activeScanSource.databaseUrl === activeDatabaseUrlRef.current) {
+        appendActivity(createSimpleActivity('扫描存储地址', e instanceof Error ? e.message : '扫描失败', 'error'));
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  const onBatchImportStorageFolders = async (id: number) => {
+  const onBatchImportStorageFolders = (id: number) => {
     if (!storageFolders || storageFolders.length === 0) {
       setError('请先扫描文件夹，再执行导入。');
       return;
     }
-    setError(null);
-    try {
-      const { taskId } = await window.desktopApi.startStorageImport(id, storageFolders);
-      beginPollTask(taskId);
-    } catch (e) {
-      appendActivity(createSimpleActivity('批量导入演员', e instanceof Error ? e.message : '批量导入失败', 'error'));
-    }
+    return startTrackedTask('批量导入演员', () => window.desktopApi.startStorageImport(id, storageFolders));
   };
 
   const initializeWithDatabaseUrl = async (nextDatabaseUrl: string) => {
@@ -775,16 +851,10 @@ export function App() {
         themeMode,
       };
       const result = await window.desktopApi.saveConfigAndInit(config);
+      if (result.initialized) applyRuntimeConfigState(config);
       setBootstrap(result);
-      if (result.initialized) {
-        const saved = await window.desktopApi.getRuntimeConfig();
-        if (saved) {
-          applyRuntimeConfigState(saved);
-        }
-      }
-      const bootstrapFailure = getBootstrapFailureMessage(result);
-      if (bootstrapFailure) {
-        setError(bootstrapFailure);
+      if (!result.initialized && !result.migration?.required) {
+        setError(result.message);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存桌面配置失败');
@@ -810,15 +880,14 @@ export function App() {
     setError(null);
     try {
       const result = await window.desktopApi.confirmDatabaseMigration();
-      setBootstrap(result);
       if (result.initialized) {
         const saved = await window.desktopApi.getRuntimeConfig();
-        if (saved) {
-          applyRuntimeConfigState(saved);
-        }
+        if (!saved) throw new Error('无法读取升级后的桌面配置。');
+        applyRuntimeConfigState(saved);
       } else {
         setError(result.message);
       }
+      setBootstrap(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : '数据库升级失败');
     } finally {
@@ -831,11 +900,16 @@ export function App() {
     setError(null);
     try {
       const result = await window.desktopApi.cancelDatabaseMigration();
-      setBootstrap(result);
       if (result.initialized) {
         const restored = await window.desktopApi.getRuntimeConfig();
-        if (restored) applyRuntimeConfigState(restored);
+        if (!restored) throw new Error('无法读取恢复后的桌面配置。');
+        applyRuntimeConfigState(restored);
+      } else if (!result.configured && result.configPath) {
+        const defaultFile = await readDefaultDatabaseFile(result.configPath);
+        setDefaultDatabaseUrl(defaultFile.databaseUrl);
+        setDefaultDatabasePath(defaultFile.filePath);
       }
+      setBootstrap(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : '取消数据库升级失败');
     } finally {
@@ -845,17 +919,25 @@ export function App() {
 
   const onSelectDatabaseFile = async () => {
     setError(null);
-    const result = await window.desktopApi.selectDatabaseFile();
-    if (result.canceled) return;
-    setDatabaseUrl(result.databaseUrl);
-    setSelectedDatabasePath(result.filePath);
+    try {
+      const result = await window.desktopApi.selectDatabaseFile();
+      if (result.canceled) return;
+      setDatabaseUrl(result.databaseUrl);
+      setSelectedDatabasePath(result.filePath);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '选择数据库文件失败。');
+    }
   };
 
   const onSelectStorageFolder = async () => {
     setError(null);
-    const result = await window.desktopApi.selectStorageFolder();
-    if (result.canceled) return;
-    setStoragePathInput(result.folderPath);
+    try {
+      const result = await window.desktopApi.selectStorageFolder();
+      if (result.canceled) return;
+      setStoragePathInput(result.folderPath);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '选择存储目录失败。');
+    }
   };
 
   const onSelectAvatarFile = async () => {
@@ -865,12 +947,13 @@ export function App() {
       return;
     }
     setError(null);
+    const revision = actressFormRevision.current;
     try {
       const result = await window.desktopApi.selectAvatarFile(actorName);
-      if (result.canceled) return;
+      if (result.canceled || revision !== actressFormRevision.current) return;
       setAvatarPathInput(result.avatarPath);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '选择头像失败');
+      if (revision === actressFormRevision.current) setError(e instanceof Error ? e.message : '选择头像失败');
     }
   };
 
@@ -878,31 +961,29 @@ export function App() {
     setSaving(true);
     setError(null);
     try {
-      const nextConfig = runtimeConfigWithPaths(tierStoragePaths);
+      const nextConfig = runtimeConfigDraft();
       const databaseChanged = Boolean(
         runtimeConfigBaseline && runtimeConfigBaseline.databaseUrl !== nextConfig.databaseUrl,
       );
       if (databaseChanged) {
+        if (startingTaskRef.current || pollRef.current) {
+          throw new Error('请在后台任务结束后切换数据库。');
+        }
         const state = await window.desktopApi.saveConfigAndInit(nextConfig);
         setBootstrap(state);
-        if (!state.initialized) return;
+        if (!state.initialized) {
+          if (!state.migration?.required) setError(state.message);
+          return;
+        }
       }
       const saved = databaseChanged
-        ? (await window.desktopApi.getRuntimeConfig()) ?? nextConfig
+        ? nextConfig
         : await window.desktopApi.saveRuntimeConfig(nextConfig);
-      setEmbyServerUrl(saved.embyServerUrl ?? '');
-      setEmbyApiKey(saved.embyApiKey ?? '');
-      setThemeMode(normalizeDesktopThemeMode(saved.themeMode));
-      setStorageRootPath(saved.storageRootPath ?? '');
-      setTierStoragePaths(saved.tierStoragePaths ?? {});
-      setRuntimeConfigBaseline(saved);
-      if (databaseChanged) {
-        setEditorView(null);
-        setEditingId(null);
-        setQuery('');
-        await Promise.all([loadWorkspaceData(), loadDashboardData()]);
-      }
+      applyRuntimeConfigState(saved);
       appendActivity(createRuntimeSettingsActivity(getRuntimeSettingsChanges(runtimeConfigBaseline, saved)));
+      if (databaseChanged) {
+        await refreshAssetData();
+      }
     } catch (e) {
       const detail = e instanceof Error ? e.message : '保存设置失败';
       appendActivity(createRuntimeSettingsFailureActivity(detail));
@@ -918,13 +999,15 @@ export function App() {
     setSaving(true);
     setError(null);
     try {
-      const nextConfig = runtimeConfigWithPaths(tierStoragePaths, nextThemeMode);
+      const config = await requirePersistedRuntimeConfig();
+      const nextConfig = { ...config, themeMode: nextThemeMode };
       const saved = await window.desktopApi.saveRuntimeConfig(nextConfig);
       const savedThemeMode = normalizeDesktopThemeMode(saved.themeMode);
       setThemeMode(savedThemeMode);
       setRuntimeConfigBaseline(saved);
       appendActivity(createRuntimeSettingsActivity(getRuntimeSettingsChanges(runtimeConfigBaseline, saved)));
     } catch (e) {
+      setThemeMode(themeMode);
       const detail = e instanceof Error ? e.message : '保存视觉模式失败';
       appendActivity(createRuntimeSettingsFailureActivity(detail));
     } finally {
@@ -948,16 +1031,33 @@ export function App() {
     setEditorView({ kind: 'tier', id: row.id });
   };
 
-  const onOpenTierDetail = async (row: DesktopTier) => {
-    setEditorView({ kind: 'tier-detail', id: row.id });
-    setStoragePathInput(getCachedTierStoragePath(row.id));
-    setStorageFolders(null);
+  const onOpenTierDetail = (row: DesktopTier) => {
+    openTierDetail(row.id);
+  };
+
+  const openTierDetail = (id: number) => {
+    setEditorView({ kind: 'tier-detail', id });
+    setLocatedActressId(null);
+    setStorageScan(null);
     setError(null);
     setQuery('');
-    try {
-      setActresses(await window.desktopApi.listActresses());
-    } catch (e) {
-      appendActivity(createSimpleActivity('加载分类演员', e instanceof Error ? e.message : '加载分类演员失败', 'error', `${row.name} 分类`));
+  };
+
+  const onSelectActressSearchResult = async (result: DesktopActressSearchResult, action: 'locate' | 'edit') => {
+    const database = activeDatabaseUrlRef.current;
+    const row = await window.desktopApi.getActress(result.id);
+    if (database !== activeDatabaseUrlRef.current) return;
+    if (!row) throw new Error('找不到这条演员记录，请重新搜索。');
+    setGlobalSearchOpen(false);
+    if (action === 'locate') {
+      setTab('assets');
+      openTierDetail(row.tierId);
+      setLocatedActressId(row.id);
+    } else {
+      onEdit(row, {
+        returnTierId: editorView?.kind === 'tier-detail' ? editorView.id : undefined,
+        returnToSearch: true,
+      });
     }
   };
 
@@ -967,35 +1067,23 @@ export function App() {
       setError('请填写分类名称。');
       return;
     }
-    const limitTrim = tierLimitRaw.trim();
-    let video_limit: number | null = null;
-    if (limitTrim !== '') {
-      const n = Number(limitTrim);
-      if (!Number.isFinite(n) || n < 0) {
-        setError('影片上限必须是非负数字；留空表示不限制。');
-        return;
-      }
-      video_limit = Math.floor(n);
+    const video_limit = parseTierLimitInput(tierLimitRaw);
+    if (video_limit === undefined) {
+      setError('影片上限必须是非负数字；留空表示不限制。');
+      return;
     }
-    const totalLimitTrim = tierTotalLimitRaw.trim();
-    const currentTierActressCount =
-      tierEditingId === null ? 0 : (tiers.find((row) => row.id === tierEditingId)?.actressCount ?? 0);
-    let total_video_limit: number | null = currentTierActressCount * (video_limit ?? 100);
-    if (totalLimitTrim !== '') {
-      const n = Number(totalLimitTrim);
-      if (!Number.isFinite(n) || n < 0) {
-        setError('分类总数量必须是非负数字；留空会按演员数和影片上限自动计算。');
-        return;
-      }
-      total_video_limit = Math.floor(n);
+    const total_video_limit = parseTierLimitInput(tierTotalLimitRaw);
+    if (total_video_limit === undefined) {
+      setError('分类总数量必须是非负数字；留空会按演员数和影片上限自动计算。');
+      return;
     }
     setSubmitting(true);
     setError(null);
-    const input: DesktopTierInput = { name, video_limit, total_video_limit, status: 'active' };
     const previousTiers = tiers;
     const previousActresses = actresses;
     const editingTierId = tierEditingId;
     const originalTier = editingTierId === null ? null : previousTiers.find((row) => row.id === editingTierId);
+    const input: DesktopTierInput = { name, video_limit, total_video_limit, status: originalTier?.status ?? 'active' };
     const tierStoragePathValue = storagePathInput.trim();
     const tempId = tierEditingId === null ? nextTempId() : null;
     const optimisticTier: DesktopTier = {
@@ -1007,6 +1095,7 @@ export function App() {
       actressCount:
         tierEditingId === null ? 0 : (tiers.find((row) => row.id === tierEditingId)?.actressCount ?? 0),
     };
+    let savedTier: DesktopTier | null = null;
 
     setTiers((prev) => {
       const next =
@@ -1023,12 +1112,9 @@ export function App() {
     try {
       if (tierEditingId === null) {
         const created = await window.desktopApi.createTier(input);
-        if (tierStoragePathValue) {
-          await persistTierStoragePath(created.id, tierStoragePathValue);
-        }
+        savedTier = created;
         setTiers((prev) =>
-          prev
-            .map((row) => (row.id === optimisticTier.id ? created : row))
+          [...prev.filter((row) => row.id !== optimisticTier.id && row.id !== created.id), created]
             .sort((a, b) => a.id - b.id),
         );
         appendActivity(
@@ -1043,7 +1129,7 @@ export function App() {
         );
       } else {
         const updated = await window.desktopApi.updateTier(tierEditingId, input);
-        await persistTierStoragePath(updated.id, tierStoragePathValue);
+        savedTier = updated;
         setTiers((prev) => prev.map((row) => (row.id === tierEditingId ? updated : row)));
         setActresses((prev) =>
           prev.map((row) => (row.tierId === tierEditingId ? { ...row, tierName: updated.name } : row)),
@@ -1060,11 +1146,25 @@ export function App() {
           ),
         );
       }
-      await Promise.all([loadWorkspaceData(), loadDashboardData()]);
+      if ((tierStoragePaths[String(savedTier.id)] ?? '') !== tierStoragePathValue) {
+        await persistTierStoragePath(savedTier.id, tierStoragePathValue);
+      }
+      await refreshAssetData();
       resetTierForm();
       setStoragePathInput('');
       setEditorView(null);
     } catch (e) {
+      if (savedTier) {
+        setTierEditingId(savedTier.id);
+        setEditorView({ kind: 'tier', id: savedTier.id });
+        appendActivity(createSimpleActivity(
+          '保存分类存储目录',
+          e instanceof Error ? e.message : '保存存储目录失败。',
+          'error',
+          `${savedTier.name} 分类`,
+        ));
+        return;
+      }
       setTiers(previousTiers);
       setActresses(previousActresses);
       const detail = e instanceof Error ? e.message : '保存分类失败';
@@ -1098,7 +1198,7 @@ export function App() {
       } catch {
         /* Storage path cleanup is secondary to the confirmed category deletion. */
       }
-      await Promise.all([loadTiersOnly(), loadDashboardData(), tab === 'assets' ? loadWorkspaceData() : Promise.resolve()]);
+      await refreshAssetData();
       appendActivity(
         targetTier
           ? createTierMaintenanceActivity(
@@ -1132,7 +1232,11 @@ export function App() {
   };
 
   const resetForm = () => {
+    savedActressRow.current = null;
+    discardPendingProfileLookup();
     setEditingId(null);
+    setSavedActressDraft(null);
+    setActressFeedback('');
     setName('');
     setVideoCount(0);
     setEmbyIdsInput('');
@@ -1148,7 +1252,6 @@ export function App() {
     setMinnanoUrlInput('');
     setAvatarPathInput('');
     setProfileTagsInput('');
-    setMinnanoFetching(false);
     if (tiers.length > 0) {
       setTierId(tiers[0].id);
     }
@@ -1162,6 +1265,8 @@ export function App() {
     }
 
     setMinnanoFetching(true);
+    setActressFeedback('');
+    const revision = actressFormRevision.current;
     setError(null);
     setIsLogPaneOpen(true);
     const sourceUrl = minnanoUrlInput.trim();
@@ -1176,6 +1281,7 @@ export function App() {
 
     try {
       const profile = await window.desktopApi.fetchMinnanoProfile(actorName, sourceUrl || undefined);
+      if (revision !== actressFormRevision.current) return;
       const fieldChanges: string[] = [];
       const applyText = (label: string, value: string, setter: (next: string) => void) => {
         const next = value.trim();
@@ -1206,43 +1312,31 @@ export function App() {
         fieldChanges.length > 0
           ? `已从 Minnano 填充 ${fieldChanges.length} 个字段：${fieldChanges.join('、')}。保存前不会写入数据库。`
           : 'Minnano 返回了页面，但没有解析到可填充字段。';
+      setActressFeedback('已获取资料');
       appendActivity(createSimpleActivity('获取 Minnano 更新', `${summary} 来源：${profile.sourceUrl}`, 'success', profile.matchedName || actorName));
     } catch (e) {
+      if (revision !== actressFormRevision.current) return;
       const detail = e instanceof Error ? e.message : 'Minnano 抓取失败。';
+      setActressFeedback('获取失败');
       appendActivity(createSimpleActivity('获取 Minnano 更新', detail, 'error', actorName));
     } finally {
-      setMinnanoFetching(false);
+      if (revision === actressFormRevision.current) setMinnanoFetching(false);
     }
   };
 
   const onSubmitActress = async () => {
-    if (!name.trim()) {
+    if (!pendingActressFields || submitting || minnanoFetching) return;
+    if (!actressDraft.name) {
       setError('请填写演员名称。');
       return;
     }
     setSubmitting(true);
+    setActressFeedback('');
     setError(null);
-    const input: DesktopActressInput = {
-      name: name.trim(),
-      tierId,
-      video_count: Number(videoCount) || 0,
-      embyIds: parseCommaSeparatedValues(embyIdsInput),
-      roman: romanInput,
-      aliases: parseCommaSeparatedValues(aliasesInput),
-      birthday: birthdayInput,
-      cup: cupInput,
-      bust: bustInput,
-      waist: waistInput,
-      hip: hipInput,
-      career_from: careerFromInput,
-      career_to: careerToInput,
-      minnano_url: minnanoUrlInput,
-      avatar_path: avatarPathInput,
-      tags: parseCommaSeparatedValues(profileTagsInput),
-    };
+    const input = actressDraft;
     const tierNameForInput = tiers.find((t) => t.id === input.tierId)?.name ?? `分类 #${input.tierId}`;
     const previousActresses = actresses;
-    const previousRow = editingId === null ? null : previousActresses.find((row) => row.id === editingId) ?? null;
+    const previousRow = editingId === null ? null : previousActresses.find((row) => row.id === editingId) ?? savedActressRow.current;
     const tempId = editingId === null ? nextTempId() : null;
     const optimisticRow: DesktopActress = {
       id: editingId ?? tempId ?? nextTempId(),
@@ -1320,23 +1414,34 @@ export function App() {
           ),
         );
         syncActressForm(updated);
-        setEditorView({ kind: 'actress', id: updated.id, returnTierId: updated.tierId });
+        if (editorView?.kind !== 'actress' || !editorView.returnToSearch) {
+          setEditorView({ kind: 'actress', id: updated.id, returnTierId: updated.tierId });
+        }
       }
-      await Promise.all([loadWorkspaceData(), loadDashboardData()]);
+      setActressFeedback('已保存');
+      await refreshAssetData();
     } catch (e) {
       setActresses(previousActresses);
+      setActressFeedback('保存失败');
       appendActivity(createSimpleActivity('保存演员', e instanceof Error ? e.message : '保存演员失败', 'error', input.name));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const onEdit = (row: DesktopActress) => {
+  const onEdit = (
+    row: DesktopActress,
+    destination: { returnTierId?: number; returnToSearch?: boolean } = { returnTierId: row.tierId },
+  ) => {
+    discardPendingProfileLookup();
+    setActressFeedback('');
     syncActressForm(row);
-    setEditorView({ kind: 'actress', id: row.id, returnTierId: row.tierId });
+    setEditorView({ kind: 'actress', id: row.id, ...destination });
   };
 
   const syncActressForm = (row: DesktopActress) => {
+    savedActressRow.current = row;
+    setSavedActressDraft(row);
     setEditingId(row.id);
     setName(row.name);
     setTierId(row.tierId);
@@ -1358,10 +1463,18 @@ export function App() {
 
   const onCreateActress = (returnTierId?: number) => {
     resetForm();
-    if (returnTierId !== undefined) {
-      setTierId(returnTierId);
-    }
+    const initialTierId = returnTierId ?? tiers[0]?.id ?? tierId;
+    setTierId(initialTierId);
+    setSavedActressDraft({ name: '', tierId: initialTierId, video_count: 0 });
     setEditorView({ kind: 'actress', id: null, returnTierId });
+  };
+
+  const onLeaveActress = () => {
+    if (editorView?.kind !== 'actress') return;
+    resetForm();
+    setError(null);
+    setEditorView(editorView.returnTierId ? { kind: 'tier-detail', id: editorView.returnTierId } : null);
+    if (editorView.returnToSearch) setGlobalSearchOpen(true);
   };
 
   const onCreateTier = () => {
@@ -1378,7 +1491,7 @@ export function App() {
     try {
       setActresses((prev) => prev.filter((row) => row.id !== id));
       await window.desktopApi.deleteActress(id);
-      await Promise.all([loadTiersOnly(), loadDashboardData()]);
+      await refreshAssetData();
       appendActivity(
         target
           ? createActressMaintenanceActivity(
@@ -1405,11 +1518,11 @@ export function App() {
   const onStartWorkspaceResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = functionPaneWidth;
+    const startWidth = logPaneWidth;
 
     const onMouseMove = (moveEvent: MouseEvent) => {
-      const nextWidth = startWidth + moveEvent.clientX - startX;
-      setFunctionPaneWidth(clampFunctionPaneWidth(nextWidth, { viewportWidth: window.innerWidth }));
+      const nextWidth = startWidth + startX - moveEvent.clientX;
+      setPreferredLogPaneWidth(getSplitPaneWidths(window.innerWidth, nextWidth).logPaneWidth);
     };
 
     const onMouseUp = () => {
@@ -1428,19 +1541,40 @@ export function App() {
   const onWorkspaceSplitterKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!isLogPaneOpen || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
     event.preventDefault();
-    const direction = event.key === 'ArrowLeft' ? -1 : 1;
-    setFunctionPaneWidth((width) => clampFunctionPaneWidth(width + direction * 24, { viewportWidth: window.innerWidth }));
+    const direction = event.key === 'ArrowLeft' ? 1 : -1;
+    setPreferredLogPaneWidth((preferredWidth) => {
+      const currentWidth = getSplitPaneWidths(viewportWidth, preferredWidth).logPaneWidth;
+      const nextWidth = getSplitPaneWidths(viewportWidth, currentWidth + direction * 24).logPaneWidth;
+      return nextWidth === currentWidth ? preferredWidth : nextWidth;
+    });
   };
 
   const activeTierDetail = editorView?.kind === 'tier-detail' ? tiers.find((row) => row.id === editorView.id) ?? null : null;
-  const activeTierAllActresses = activeTierDetail ? actresses.filter((row) => row.tierId === activeTierDetail.id) : [];
-  const activeTierActresses = activeTierDetail
-    ? sortActresses(
-        activeTierAllActresses.filter((row) => matchesCurrentQuery(row.name)),
-        tierActressSortKey,
-        tierActressSortDirection,
-      )
-    : [];
+  const activeStoragePath = activeTierDetail ? (tierStoragePaths[String(activeTierDetail.id)] ?? storageRootPath).trim() : '';
+  const activeScanSource = activeTierDetail && runtimeConfigBaseline
+    ? { databaseUrl: runtimeConfigBaseline.databaseUrl, tierId: activeTierDetail.id, path: activeStoragePath }
+    : null;
+  const storageFolders = getScannedFolders(storageScan, activeScanSource);
+  const activeTierId = activeTierDetail?.id;
+  const activeTierAllActresses = useMemo(
+    () => activeTierId === undefined ? [] : actresses.filter((row) => row.tierId === activeTierId),
+    [activeTierId, actresses],
+  );
+  const activeTierActresses = useMemo(() => {
+    const normalizedQuery = query.trim().toLocaleLowerCase();
+    const rows = normalizedQuery
+      ? activeTierAllActresses.filter((row) => row.name.toLocaleLowerCase().includes(normalizedQuery))
+      : activeTierAllActresses;
+    return sortActresses(rows, tierActressSortKey, tierActressSortDirection);
+  }, [activeTierAllActresses, query, tierActressSortKey, tierActressSortDirection]);
+  useEffect(() => {
+    if (locatedActressId === null || !activeTierActresses.some((row) => row.id === locatedActressId)) return;
+    const row = operationPaneBodyRef.current?.querySelector<HTMLTableRowElement>(`[data-actress-id="${locatedActressId}"]`);
+    row?.scrollIntoView({ block: 'nearest' });
+    row?.focus({ preventScroll: true });
+    const timer = window.setTimeout(() => setLocatedActressId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [activeTierActresses, locatedActressId]);
   const governanceCutoff = new Date();
   governanceCutoff.setMonth(governanceCutoff.getMonth() - 6);
   const activeTierTotalVideoCount = activeTierAllActresses.reduce((sum, row) => sum + row.video_count, 0);
@@ -1451,13 +1585,14 @@ export function App() {
     const updatedAt = new Date(row.asset_expanded_at).getTime();
     return !Number.isNaN(updatedAt) && updatedAt < governanceCutoff.getTime();
   }).length;
-  const missingTierStoragePath = !storagePathInput.trim();
+  const missingTierStoragePath = !activeScanSource?.path;
   const scanStorageDisabledReason = missingTierStoragePath
     ? '请先在配置中设置该分类的存储目录。'
     : loading
       ? '正在扫描文件夹。'
       : undefined;
-  const importStorageDisabledReason = activePollingTaskId
+  const taskBusy = startingTask || Boolean(activePollingTaskId);
+  const importStorageDisabledReason = taskBusy
     ? '已有任务正在执行。'
     : !storageFolders
       ? '请先扫描文件夹。'
@@ -1476,20 +1611,28 @@ export function App() {
     tiers,
     distribution: dashboardStats?.m3 ?? [],
   });
-  const activeActivity =
-    syncTaskState && !isTaskTerminal(syncTaskState)
+  const activeActivity = useMemo(
+    () => syncTaskState && !isTaskTerminal(syncTaskState)
       ? taskToActivitySnapshot(syncTaskState, activePollingTaskId ?? syncTaskState.taskId ?? 'active-task')
-      : null;
-  const visibleActivities = activeActivity ? [activeActivity, ...activityHistory] : activityHistory;
-  const terminalLines = [...visibleActivities].reverse().flatMap((activity) => formatActivityTerminalLines(activity));
-  const terminalLineSignal = terminalLines.map((line) => line.id).join('|');
-  const hasRunningActivity = Boolean(activeActivity);
-  const hasFailedActivity = visibleActivities.some(
-    (activity) => activity.status.startsWith('error:') || activity.events.some((event) => event.result === 'error'),
+      : null,
+    [syncTaskState, activePollingTaskId],
   );
-  const retryableFailureCount = syncTaskState && isTaskTerminal(syncTaskState)
-    ? (syncTaskState.events ?? []).filter((event) => event.result === 'error').length
-    : 0;
+  const historyLines = useMemo(
+    () => [...activityHistory].reverse().flatMap(formatActivityTerminalLines),
+    [activityHistory],
+  );
+  const terminalLines = useMemo(
+    () => activeActivity ? [...historyLines, ...formatActivityTerminalLines(activeActivity)] : historyLines,
+    [historyLines, activeActivity],
+  );
+  const terminalLineSignal = useMemo(() => terminalLines.map((line) => line.id).join('|'), [terminalLines]);
+  const hasRunningActivity = Boolean(activeActivity);
+  const activityHasFailure = (activity: ActivitySnapshot) =>
+    activity.status.startsWith('error:') || activity.events.some((event) => event.result === 'error');
+  const historyHasFailure = useMemo(() => activityHistory.some(activityHasFailure), [activityHistory]);
+  const hasFailedActivity = historyHasFailure || Boolean(activeActivity && activityHasFailure(activeActivity));
+  const retryableSyncTask = getRetryableSyncTask(syncTaskState);
+  const retryableFailureCount = taskBusy ? 0 : retryableSyncTask?.ids.length ?? 0;
 
   useEffect(() => {
     if (!isLogPaneOpen || terminalLines.length === 0) return;
@@ -1591,9 +1734,8 @@ export function App() {
       className="app-shell workspace-shell"
       style={
         {
-          '--function-pane-width': isLogPaneOpen ? `${functionPaneWidth}px` : '1fr',
-          '--workspace-splitter-width': isLogPaneOpen ? '8px' : '0px',
-          '--log-pane-width': isLogPaneOpen ? 'minmax(320px, 1fr)' : '0px',
+          '--workspace-splitter-width': isLogPaneOpen ? `${workspaceSplitterWidth}px` : '0px',
+          '--log-pane-width': isLogPaneOpen ? `${logPaneWidth}px` : '0px',
         } as CSSProperties
       }
     >
@@ -1603,18 +1745,32 @@ export function App() {
             <span className="terminal-kicker">本机@JATLAS:~/资产</span>
             <h1>JATLAS 资产控制台</h1>
           </div>
-          {!isLogPaneOpen ? (
-            <button
-              type="button"
-              className="activity-log-title-toggle"
-              onClick={() => setIsLogPaneOpen(true)}
-              aria-expanded={false}
-              aria-label="展开操作日志"
-            >
-              ⇥
-            </button>
-          ) : null}
+          <div className="workspace-header-actions">
+            {canSearchActresses ? (
+              <button type="button" aria-haspopup="dialog" onClick={() => setGlobalSearchOpen(true)} title="快捷键 Command/Ctrl + K">
+                全局演员搜索
+              </button>
+            ) : null}
+            {!isLogPaneOpen ? (
+              <button
+                type="button"
+                className="activity-log-title-toggle"
+                onClick={() => setIsLogPaneOpen(true)}
+                aria-expanded={false}
+                aria-label="展开操作日志"
+              >
+                ⇥
+              </button>
+            ) : null}
+          </div>
         </header>
+
+        <GlobalActressSearch
+          key={runtimeConfigBaseline?.databaseUrl}
+          open={globalSearchOpen}
+          onClose={() => setGlobalSearchOpen(false)}
+          onSelect={onSelectActressSearchResult}
+        />
 
         {!editorView ? (
           <nav className="workspace-tabs" aria-label="功能切换">
@@ -1623,6 +1779,7 @@ export function App() {
                 key={key}
                 className={tab === key ? 'workspace-tab active' : 'workspace-tab'}
                 aria-current={tab === key ? 'page' : undefined}
+                disabled={saving || submitting}
                 onClick={() => {
                   setEditorView(null);
                   setTab(key);
@@ -1634,11 +1791,25 @@ export function App() {
           </nav>
         ) : null}
 
+        {editorView?.kind === 'actress' ? (
+          <ActressEditorToolbar
+            pendingFields={pendingActressFields}
+            feedback={pendingActressFields && actressFeedback === '已保存' ? '' : actressFeedback}
+            loadingProfile={minnanoFetching}
+            saving={submitting}
+            hasName={Boolean(actressDraft.name)}
+            backLabel={editorView.returnToSearch ? '返回搜索结果' : undefined}
+            onBack={onLeaveActress}
+            onFetch={() => void onFetchMinnanoProfile()}
+            onSave={() => void onSubmitActress()}
+          />
+        ) : null}
+
         <div className="operation-pane-body" ref={operationPaneBodyRef}>
 
       {editorView?.kind === 'tier' ? (
         <section style={{ marginBottom: 16, padding: 12, border: '1px solid var(--line)', borderRadius: 0 }}>
-          <button type="button" onClick={() => setEditorView(null)} style={{ marginBottom: 12 }}>
+          <button type="button" onClick={() => setEditorView(null)} disabled={submitting} style={{ marginBottom: 12 }}>
             返回配置
           </button>
           <h2 style={{ marginTop: 0 }}>{editorView.id === null ? '新建分类' : `编辑分类 #${editorView.id}`}</h2>
@@ -1727,16 +1898,16 @@ export function App() {
 
           <h3 style={{ marginTop: 0 }}>分类批量管理</h3>
           <div style={{ display: 'grid', gap: 10, marginBottom: 16 }}>
-            {storagePathInput.trim() ? (
+            {activeStoragePath ? (
               <p style={{ margin: 0 }}>
-                <strong>存储目录：</strong> <code>{storagePathInput.trim()}</code>
+                <strong>存储目录：</strong> <code>{activeStoragePath}</code>
               </p>
             ) : null}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span className="disabled-action-tip" title={scanStorageDisabledReason}>
                 <button
                   type="button"
-                  onClick={() => void onScanStorage(activeTierDetail.id)}
+                  onClick={() => void onScanStorage()}
                   disabled={Boolean(scanStorageDisabledReason)}
                   aria-busy={loading}
                 >
@@ -1748,15 +1919,15 @@ export function App() {
                   type="button"
                   onClick={() => void onBatchImportStorageFolders(activeTierDetail.id)}
                   disabled={Boolean(importStorageDisabledReason)}
-                  aria-busy={Boolean(activePollingTaskId)}
+                  aria-busy={taskBusy}
                 >
                   导入演员
                 </button>
               </span>
-              <button type="button" onClick={() => void onTierSyncEmbyIds(activeTierDetail.id)} disabled={Boolean(activePollingTaskId)}>
+              <button type="button" onClick={() => void onTierSyncEmbyIds(activeTierDetail.id)} disabled={taskBusy}>
                 批量补全 Emby ID
               </button>
-              <button type="button" onClick={() => void onTierBulkVideoSync(activeTierDetail.id)} disabled={Boolean(activePollingTaskId)}>
+              <button type="button" onClick={() => void onTierBulkVideoSync(activeTierDetail.id)} disabled={taskBusy}>
                 批量刷新影片数量
               </button>
             </div>
@@ -1814,7 +1985,8 @@ export function App() {
                   const health = getAssetHealthStatus(row.video_count, activeTierDetail.video_limit);
                   const missingEmbyId = row.embyIds.length === 0;
                   return (
-                    <tr key={row.id}>
+                    <tr key={row.id} data-actress-id={row.id} tabIndex={-1}
+                      className={locatedActressId === row.id ? 'located-actress-row' : undefined}>
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>
                         <ActressNameCell
                           name={row.name}
@@ -1837,7 +2009,7 @@ export function App() {
                         <button
                           aria-label={`刷新 ${row.name} 的影片数量`}
                           onClick={() => void onRefreshActressVideoCount(row.id)}
-                          disabled={Boolean(activePollingTaskId)}
+                          disabled={taskBusy}
                           style={{ marginRight: 8 }}
                         >
                           刷新
@@ -1867,25 +2039,17 @@ export function App() {
 
       {editorView?.kind === 'actress' ? (
         <section style={{ marginBottom: 16, padding: 12, border: '1px solid var(--line)', borderRadius: 0 }}>
-          <button
-            type="button"
-            onClick={() =>
-              setEditorView(
-                editorView.returnTierId ? { kind: 'tier-detail', id: editorView.returnTierId } : null,
-              )
-            }
-            style={{ marginBottom: 12 }}
-          >
-            返回演员列表
-          </button>
           <h2 style={{ marginTop: 0 }}>{name.trim() ? `${name.trim()} - 女优信息` : '新增演员 - 女优信息'}</h2>
-          <div className="entity-form-sections">
+          <fieldset className="entity-form-sections" disabled={submitting || minnanoFetching} aria-label="演员资料">
             <section className="entity-form-section">
               <h3>资产信息</h3>
               <div className="entity-form-grid">
                 <label>
                   演员名称
-                  <input placeholder="演员名称" value={name} onChange={(e) => setName(e.target.value)} />
+                  <input placeholder="演员名称" value={name} onChange={(e) => {
+                    discardPendingProfileLookup();
+                    setName(e.target.value);
+                  }} />
                 </label>
                 <label>
                   所属分类
@@ -1939,25 +2103,17 @@ export function App() {
                   <input
                     placeholder="例如 https://www.minnano-av.com/actress832690.html"
                     value={minnanoUrlInput}
-                    onChange={(e) => setMinnanoUrlInput(e.target.value)}
+                    onChange={(e) => {
+                      discardPendingProfileLookup();
+                      setMinnanoUrlInput(e.target.value);
+                    }}
                   />
                 </label>
               </div>
             </section>
 
             <section className="entity-form-section">
-              <div className="entity-form-section-header">
-                <h3>女优情报</h3>
-                <button
-                  type="button"
-                  onClick={() => void onFetchMinnanoProfile()}
-                  disabled={minnanoFetching || !name.trim()}
-                  aria-busy={minnanoFetching}
-                  title={!name.trim() ? '请先填写演员名称。' : undefined}
-                >
-                  获取更新
-                </button>
-              </div>
+              <h3>女优情报</h3>
               <div className="entity-form-grid">
                 <label>
                   英文名 / roman
@@ -2005,24 +2161,7 @@ export function App() {
                 </label>
               </div>
             </section>
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            <button onClick={() => void onSubmitActress()} disabled={submitting} aria-busy={submitting}>
-              保存演员
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                resetForm();
-                setEditorView(
-                  editorView.returnTierId ? { kind: 'tier-detail', id: editorView.returnTierId } : null,
-                );
-              }}
-              disabled={submitting}
-            >
-              取消
-            </button>
-          </div>
+          </fieldset>
         </section>
       ) : null}
 
@@ -2073,9 +2212,9 @@ export function App() {
         tabIndex={isLogPaneOpen ? 0 : -1}
         aria-label="调整功能区和日志区宽度"
         aria-orientation="vertical"
-        aria-valuemin={560}
-        aria-valuemax={Math.max(560, window.innerWidth - 328)}
-        aria-valuenow={Math.round(functionPaneWidth)}
+        aria-valuemin={minFunctionPaneWidth}
+        aria-valuemax={maxFunctionPaneWidth}
+        aria-valuenow={functionPaneWidth}
         onMouseDown={isLogPaneOpen ? onStartWorkspaceResize : undefined}
         onKeyDown={onWorkspaceSplitterKeyDown}
       >
@@ -2086,7 +2225,7 @@ export function App() {
         open={isLogPaneOpen}
         running={hasRunningActivity}
         failed={hasFailedActivity}
-        hasActivities={visibleActivities.length > 0}
+        hasActivities={hasRunningActivity || activityHistory.length > 0}
         lines={terminalLines}
         bodyRef={activityLogBodyRef}
         lastLineRef={activityLogLastLineRef}

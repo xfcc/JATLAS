@@ -1,6 +1,59 @@
 import { fetchMinnanoActressProfile, parseMinnanoActressProfileHtml } from '../../apps/desktop/core/minnanoProfileService';
 
 describe('minnano profile service', () => {
+  const profileUrl = 'https://www.minnano-av.com/actress832690.html';
+  const profileHtml = '<h1>奥田咲<span>おくださき / Okuda Saki</span></h1><div class="act-profile"></div>';
+  const searchResponse = (html: string) => ({
+    ok: true,
+    url: 'https://www.minnano-av.com/search_result.php',
+    text: async () => html,
+  }) as Response;
+  const profileResponse = { ...searchResponse(profileHtml), url: profileUrl } as Response;
+  const candidate = (id: number, name: string, reading = '') =>
+    `<tr><td><h2 class="ttl"><a href="actress${id}.html">${name}</a></h2><p class="furi">${reading}</p></td></tr>`;
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('normalizes spaces in a Japanese name and uses the redirected detail page', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(profileResponse);
+
+    await expect(fetchMinnanoActressProfile('奥田　咲')).resolves.toMatchObject({ sourceUrl: profileUrl });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain('search_word=%E5%A5%A5%E7%94%B0%E5%92%B2');
+  });
+
+  it('uses the unique exact name instead of the first link on a results page', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(searchResponse(`
+        <a href="actress100.html">推荐</a>
+        <table>${candidate(200, '奥田咲子')}${candidate(832690, '奥田咲')}</table>`))
+      .mockResolvedValueOnce(profileResponse);
+
+    await expect(fetchMinnanoActressProfile('奥田咲')).resolves.toMatchObject({ matchedName: '奥田咲' });
+    expect(fetchMock.mock.calls[1][0]).toBe(profileUrl);
+  });
+
+  it('matches a roman name in the results and handles repeated links to the same profile', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(searchResponse(`
+        <table>${candidate(200, '奥田咲子', 'Okuda Sakiko')}${candidate(832690, '奥田咲', 'おくださき / Okuda Saki')}${candidate(832690, '奥田咲', 'Okuda Saki')}</table>`))
+      .mockResolvedValueOnce(profileResponse);
+
+    await expect(fetchMinnanoActressProfile('Okuda Saki')).resolves.toMatchObject({ sourceUrl: profileUrl });
+    expect(fetchMock.mock.calls[1][0]).toBe(profileUrl);
+  });
+
+  it.each([
+    ['zero results', '<h1>「奥田咲」の検索結果<span>0 名</span></h1>', '没有找到姓名匹配的演员'],
+    ['partial match', candidate(200, '奥田咲子'), '没有找到姓名匹配的演员'],
+    ['ambiguous match', candidate(200, '奥田咲') + candidate(832690, '奥田咲'), '找到多位同名演员'],
+  ])('does not import a profile for %s', async (_scenario, html, error) => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(searchResponse(html));
+
+    await expect(fetchMinnanoActressProfile('奥田咲')).rejects.toThrow(error);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('parses actress profile fields from Minnano html', () => {
     const html = `
       <html>
@@ -102,7 +155,10 @@ describe('minnano profile service', () => {
     const profile = await fetchMinnanoActressProfile('错误候选', 'http://minnano-av.com/actress832690.html?from=test');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe('https://www.minnano-av.com/actress832690.html?from=test');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://www.minnano-av.com/actress832690.html?from=test',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(profile.matchedName).toBe('奥田咲');
     expect(profile.sourceUrl).toBe('https://www.minnano-av.com/actress832690.html');
     fetchMock.mockRestore();

@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import fs from 'fs/promises';
 import path from 'path';
 import type { DesktopRuntimeConfig } from './configService';
@@ -14,16 +14,18 @@ export type DatabaseMigrationStatus = {
   steps: string[];
 };
 
-export type DatabaseMigrationResult = {
-  backupPath: string;
-  status: DatabaseMigrationStatus;
-};
-
 export function sqlitePathFromDatabaseUrl(databaseUrl: string): string {
-  if (!databaseUrl.startsWith('file:')) {
+  if (typeof databaseUrl !== 'string' || !databaseUrl.startsWith('file:')) {
     throw new Error('Only SQLite file: database URLs are supported.');
   }
-  return databaseUrl.slice('file:'.length);
+  const databasePath = databaseUrl.slice('file:'.length);
+  if (!path.isAbsolute(databasePath)) {
+    throw new Error('请选择使用绝对路径的 SQLite 数据库文件。');
+  }
+  if (databasePath.includes('?')) {
+    throw new Error('数据库文件路径包含问号，请重命名文件或目录后重新选择。');
+  }
+  return databasePath;
 }
 
 export async function hasExistingDatabase(databaseUrl: string): Promise<boolean> {
@@ -62,39 +64,33 @@ function createMigrationStatus(databaseUrl: string, currentVersion: number): Dat
   };
 }
 
-async function readDatabaseSchemaVersion(databaseUrl: string): Promise<number> {
-  if (!(await hasExistingDatabase(databaseUrl))) {
-    return CURRENT_DATABASE_SCHEMA_VERSION;
-  }
+export async function readDatabaseSchemaVersion(client: Prisma.TransactionClient): Promise<number> {
+  const tableRows = await client.$queryRaw<Array<{ name: string }>>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_jatlas_meta'
+  `;
+  if (tableRows.length === 0) return 0;
 
-  const client = new PrismaClient({
-    datasources: {
-      db: {
-        url: databaseUrl,
-      },
-    },
-  });
-  try {
-    const tableRows = await client.$queryRawUnsafe<Array<{ name: string }>>(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_jatlas_meta'`,
-    );
-    if (tableRows.length === 0) {
-      return 0;
-    }
-
-    const rows = await client.$queryRawUnsafe<Array<{ value: string }>>(
-      `SELECT "value" FROM "_jatlas_meta" WHERE "key" = 'schema_version' LIMIT 1`,
-    );
-    const version = Number(rows[0]?.value);
-    return Number.isInteger(version) && version >= 0 ? version : 0;
-  } finally {
-    await client.$disconnect();
+  const rows = await client.$queryRaw<Array<{ value: string }>>`
+    SELECT "value" FROM "_jatlas_meta" WHERE "key" = 'schema_version' LIMIT 1
+  `;
+  const version = Number(rows[0]?.value);
+  if (Number.isInteger(version) && version > CURRENT_DATABASE_SCHEMA_VERSION) {
+    throw new Error(`数据库版本 ${version} 由更高版本的 JATLAS 创建，请使用对应版本打开。`);
   }
+  return Number.isInteger(version) && version >= 0 ? version : 0;
 }
 
 export async function getDatabaseMigrationStatus(config: DesktopRuntimeConfig): Promise<DatabaseMigrationStatus> {
-  const currentVersion = await readDatabaseSchemaVersion(config.databaseUrl);
-  return createMigrationStatus(config.databaseUrl, currentVersion);
+  if (!(await hasExistingDatabase(config.databaseUrl))) {
+    return createMigrationStatus(config.databaseUrl, CURRENT_DATABASE_SCHEMA_VERSION);
+  }
+
+  const client = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
+  try {
+    return createMigrationStatus(config.databaseUrl, await readDatabaseSchemaVersion(client));
+  } finally {
+    await client.$disconnect();
+  }
 }
 
 function migrationTimestamp(date = new Date()) {
@@ -111,38 +107,48 @@ function migrationTimestamp(date = new Date()) {
 }
 
 export async function backupDatabaseBeforeMigration(config: DesktopRuntimeConfig): Promise<string> {
-  const databasePath = sqlitePathFromDatabaseUrl(config.databaseUrl);
-  const parsed = path.parse(databasePath);
-  const backupPath = path.join(parsed.dir, `${parsed.name}.before-migration.${migrationTimestamp()}${parsed.ext || '.db'}`);
-  await fs.copyFile(databasePath, backupPath);
-  return backupPath;
-}
-
-export async function markDatabaseSchemaCurrent(config: DesktopRuntimeConfig) {
-  await ensureDatabaseDirectory(config.databaseUrl);
-  const client = new PrismaClient({
-    datasources: {
-      db: {
-        url: config.databaseUrl,
-      },
-    },
-  });
+  const parsed = path.parse(sqlitePathFromDatabaseUrl(config.databaseUrl));
+  const baseName = `${parsed.name}.before-migration.${migrationTimestamp()}`;
+  const extension = parsed.ext || '.db';
+  const client = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
   try {
-    await client.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS "_jatlas_meta" (
-        "key" TEXT NOT NULL PRIMARY KEY,
-        "value" TEXT NOT NULL,
-        "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
-    await client.$executeRawUnsafe(`
-      INSERT INTO "_jatlas_meta" ("key", "value", "updated_at")
-      VALUES ('schema_version', '${CURRENT_DATABASE_SCHEMA_VERSION}', CURRENT_TIMESTAMP)
-      ON CONFLICT("key") DO UPDATE SET
-        "value" = excluded."value",
-        "updated_at" = excluded."updated_at"
-    `);
+    for (let index = 0; ; index++) {
+      const suffix = index === 0 ? '' : `-${index}`;
+      const backupPath = path.join(parsed.dir, `${baseName}${suffix}${extension}`);
+      try {
+        const file = await fs.open(backupPath, 'wx', 0o600);
+        await file.close();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
+
+      try {
+        await client.$executeRaw`VACUUM INTO ${backupPath}`;
+        return backupPath;
+      } catch (error) {
+        await fs.rm(backupPath, { force: true });
+        throw error;
+      }
+    }
   } finally {
     await client.$disconnect();
   }
+}
+
+export async function markDatabaseSchemaCurrent(client: Prisma.TransactionClient) {
+  await client.$executeRaw`
+    CREATE TABLE IF NOT EXISTS "_jatlas_meta" (
+      "key" TEXT NOT NULL PRIMARY KEY,
+      "value" TEXT NOT NULL,
+      "updated_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `;
+  await client.$executeRaw`
+    INSERT INTO "_jatlas_meta" ("key", "value", "updated_at")
+    VALUES ('schema_version', ${String(CURRENT_DATABASE_SCHEMA_VERSION)}, CURRENT_TIMESTAMP)
+    ON CONFLICT("key") DO UPDATE SET
+      "value" = excluded."value",
+      "updated_at" = excluded."updated_at"
+  `;
 }

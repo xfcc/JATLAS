@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
 
+const AVATAR_TIMEOUT_MS = 15_000;
 const ALLOWED_AVATAR_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
 function slugify(value: string) {
@@ -9,7 +11,7 @@ function slugify(value: string) {
     .toLowerCase()
     .replace(/[^a-z0-9\u3040-\u30ff\u3400-\u9fff]+/gi, '-')
     .replace(/^-+|-+$/g, '');
-  return slug || 'actress';
+  return slug.slice(0, 64) || 'actress';
 }
 
 function extensionFromContentType(contentType: string) {
@@ -33,7 +35,7 @@ async function ensureAvatarDirectory(userDataPath: string) {
 }
 
 function avatarFilePath(userDataPath: string, actressName: string, ext: string) {
-  return path.join(userDataPath, 'avatars', `${slugify(actressName)}-${Date.now()}${ext}`);
+  return path.join(userDataPath, 'avatars', `${slugify(actressName)}-${randomUUID()}${ext}`);
 }
 
 export async function copyAvatarToUserData(userDataPath: string, sourcePath: string, actressName: string) {
@@ -50,7 +52,7 @@ export async function downloadAvatarToUserData(userDataPath: string, avatarUrl: 
     throw new Error('头像地址必须是 http 或 https。');
   }
 
-  const response = await fetch(parsed.toString());
+  const response = await fetch(parsed.toString(), { signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`头像下载失败：${response.status} ${response.statusText}`.trim());
   }

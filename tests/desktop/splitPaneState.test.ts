@@ -1,8 +1,7 @@
 import {
-  clampFunctionPaneWidth,
   clampLogPaneHeight,
-  defaultFunctionPaneWidth,
   defaultLogPaneHeight,
+  getSplitPaneWidths,
 } from '../../apps/desktop/renderer/src/splitPaneState';
 
 describe('split pane state', () => {
@@ -18,15 +17,17 @@ describe('split pane state', () => {
     expect(clampLogPaneHeight(640, { viewportHeight: 780, headerHeight: 72 })).toBe(380);
   });
 
-  it('uses a stable default function pane width that leaves room for logs', () => {
-    expect(defaultFunctionPaneWidth({ viewportWidth: 1280 })).toBe(820);
+  it('gives all additional window width to the function pane', () => {
+    expect(getSplitPaneWidths(1200)).toMatchObject({ functionPaneWidth: 820, logPaneWidth: 372 });
+    expect(getSplitPaneWidths(1600)).toMatchObject({ functionPaneWidth: 1220, logPaneWidth: 372 });
   });
 
-  it('keeps the function pane above its minimum width while dragging left', () => {
-    expect(clampFunctionPaneWidth(420, { viewportWidth: 1280 })).toBe(560);
+  it('fits a user-adjusted log width in a small window and restores it when there is room', () => {
+    expect(getSplitPaneWidths(960, 600)).toMatchObject({ functionPaneWidth: 560, logPaneWidth: 392 });
+    expect(getSplitPaneWidths(1280, 600)).toMatchObject({ functionPaneWidth: 672, logPaneWidth: 600 });
   });
 
   it('keeps enough width for the log pane while dragging right', () => {
-    expect(clampFunctionPaneWidth(900, { viewportWidth: 1100 })).toBe(772);
+    expect(getSplitPaneWidths(1100, 190)).toMatchObject({ functionPaneWidth: 772, logPaneWidth: 320 });
   });
 });

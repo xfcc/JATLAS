@@ -86,3 +86,9 @@ Current rule of thumb:
 - Build output, local SQLite databases, `.env` files, `release/`, `backups/`, `logs/`, and traces must not be staged.
 
 Before preparing a GitHub push, check `git status --short` and verify that only source, tests, public docs, package files, and schema changes are included.
+
+## macOS Electron 验证
+
+Codex 在 macOS 上做 Electron 冒烟测试或窗口验证时，从第一次启动起，为实际启动 Electron 的命令使用单次审批（`sandbox_permissions: "require_escalated"`）。这也适用于通过 `npm run desktop:start`、`npm run desktop:dev` 或测试脚本间接启动 Electron。构建、类型检查和单元测试继续使用默认沙箱。自动化冒烟使用独立的临时用户数据目录。手动验证可在已登录的 macOS 桌面会话中通过普通 Terminal 启动。
+
+本机已确认默认沙箱会阻止 Electron 访问 `LaunchServices` 和 `WindowServer`，进程可能在 `_RegisterApplication` 以 `SIGABRT` 退出。遇到这组日志时，停止在同一沙箱重试，改用单次审批。保留全局沙箱设置。单次审批已验证首次启动、SQLite 读写、设置保存和后台导入。

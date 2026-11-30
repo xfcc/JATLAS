@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { actressStatusFromCareerTo } from '../shared/actressProfileRules';
+import { normalizeEmbyIdList, toEmbyIdJson } from './embyIdJsonDesktop';
 import { listChildDirectoryNames, resolveStoragePath } from './storagePath';
 import { prisma } from './prismaClient';
 
@@ -90,11 +91,7 @@ export type DesktopActressInput = {
   tags?: string[];
 };
 
-export type DesktopStorageBatchImportResult = {
-  created: DesktopActress[];
-  skippedExisting: string[];
-  skippedEmpty: number;
-};
+export type DesktopActressSearchResult = Pick<DesktopActress, 'id' | 'name' | 'tierId' | 'tierName' | 'status'>;
 
 function normalizeStringList(value: string): string[] {
   try {
@@ -106,17 +103,9 @@ function normalizeStringList(value: string): string[] {
   }
 }
 
-function normalizeEmbyIds(value: string): string[] {
-  return normalizeStringList(value);
-}
-
 function serializeStringList(ids: string[] | undefined): string {
   const clean = (ids ?? []).filter((v) => typeof v === 'string' && v.trim().length > 0);
   return JSON.stringify(clean);
-}
-
-function serializeEmbyIds(ids: string[] | undefined): string {
-  return serializeStringList(ids);
 }
 
 export async function getDesktopTiers() {
@@ -229,7 +218,7 @@ export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats>
     .filter((a) => a.tier.video_limit !== null && a.video_count > a.tier.video_limit)
     .reduce((sum, a) => sum + (a.video_count - (a.tier.video_limit ?? 0)), 0);
 
-  const pendingEmbyLink = actresses.filter((a) => normalizeEmbyIds(a.emby_id).length === 0).length;
+  const pendingEmbyLink = actresses.filter((a) => normalizeEmbyIdList(a.emby_id).length === 0).length;
   const pendingManagement = actresses.filter(
     (a) => a.tier.video_limit !== null && a.video_count > a.tier.video_limit,
   ).length;
@@ -239,29 +228,20 @@ export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats>
     (a) => actressStatusFromCareerTo(a.career_to) === 'active' && new Date(a.asset_updated_at) < thirtyDaysAgo,
   ).length;
 
-  const tierDistribution = actresses.reduce(
-    (acc, actress) => {
-      const tierName = actress.tier.name;
-      const tid = actress.tier.id;
-      if (!acc[tierName]) {
-        acc[tierName] = { id: tid, count: 0, total_video_count: 0 };
-      }
-      acc[tierName].count++;
-      acc[tierName].total_video_count += actress.video_count;
-      return acc;
-    },
-    {} as Record<string, { id: number; count: number; total_video_count: number }>,
-  );
+  const tierDistribution = new Map<number, { name: string; count: number; total_video_count: number }>();
+  for (const actress of actresses) {
+    const { id, name } = actress.tier;
+    const summary = tierDistribution.get(id) ?? { name, count: 0, total_video_count: 0 };
+    summary.count++;
+    summary.total_video_count += actress.video_count;
+    tierDistribution.set(id, summary);
+  }
 
-  const m3 = Object.entries(tierDistribution)
-    .map(([name, data]) => ({
-      name,
-      id: data.id,
-      count: data.count,
-      total_video_count: data.total_video_count,
-      percentage: totalCount > 0 ? (data.count / totalCount) * 100 : 0,
-    }))
-    .sort((a, b) => b.count - a.count);
+  const m3 = Array.from(tierDistribution, ([id, data]) => ({
+    ...data,
+    id,
+    percentage: (data.count / totalCount) * 100,
+  })).sort((a, b) => b.count - a.count);
 
   return {
     m1: {
@@ -281,37 +261,28 @@ export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats>
 }
 
 export async function getDesktopAssetLogChart(): Promise<DesktopAssetLogChartRow[]> {
-  const sixMonthsAgo = new Date();
-  sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-  sixMonthsAgo.setDate(1);
-  sixMonthsAgo.setHours(0, 0, 0, 0);
-
+  const now = new Date();
+  const firstMonth = new Date(now.getFullYear(), now.getMonth() - 5, 1);
   const logs = await prisma.assetLog.findMany({
-    where: { created_at: { gte: sixMonthsAgo } },
-    orderBy: { created_at: 'asc' },
+    // SQLite stores some legacy timestamps as text. The buckets below enforce the upper bound.
+    where: { created_at: { gte: firstMonth }, action_type: { in: ['CREATE', 'UPDATE'] } },
+    select: { created_at: true, action_type: true, video_delta: true },
   });
 
-  const data: DesktopAssetLogChartRow[] = [];
-  const monthMap: { [key: string]: DesktopAssetLogChartRow } = {};
-
+  const monthKey = (date: Date) => date.getFullYear() * 12 + date.getMonth();
+  const monthMap = new Map<number, DesktopAssetLogChartRow>();
   for (let i = 5; i >= 0; i--) {
-    const d = new Date();
-    d.setMonth(d.getMonth() - i);
-    const monthName = d.toLocaleString('zh-CN', { month: 'short' });
-    const year = d.getFullYear();
-    const key = `${monthName} ${year}`;
-    if (!monthMap[key]) {
-      const newEntry = { name: monthName.replace('月', ''), '资产入库': 0, '资产出库': 0, '收录扩张': 0 };
-      monthMap[key] = newEntry;
-      data.push(newEntry);
-    }
+    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    monthMap.set(monthKey(month), {
+      name: String(month.getMonth() + 1),
+      '资产入库': 0,
+      '资产出库': 0,
+      '收录扩张': 0,
+    });
   }
 
   for (const log of logs) {
-    const monthName = log.created_at.toLocaleString('zh-CN', { month: 'short' });
-    const year = log.created_at.getFullYear();
-    const key = `${monthName} ${year}`;
-    const entry = monthMap[key];
+    const entry = monthMap.get(monthKey(log.created_at));
     if (!entry) continue;
 
     if (log.action_type === 'CREATE') {
@@ -325,48 +296,75 @@ export async function getDesktopAssetLogChart(): Promise<DesktopAssetLogChartRow
     }
   }
 
-  return data;
+  return [...monthMap.values()];
 }
 
-export async function getDesktopActresses(query?: string) {
-  const where = query?.trim()
-    ? {
-        name: {
-          contains: query.trim(),
-        },
-      }
-    : {};
+const actressWithTier = { tier: { select: { name: true } } } satisfies Prisma.ActressInclude;
 
+function toDesktopActress(row: Prisma.ActressGetPayload<{ include: typeof actressWithTier }>): DesktopActress {
+  return {
+    id: row.id,
+    name: row.name,
+    tierId: row.tierId,
+    tierName: row.tier.name,
+    video_count: row.video_count,
+    status: actressStatusFromCareerTo(row.career_to),
+    embyIds: normalizeEmbyIdList(row.emby_id),
+    roman: row.roman,
+    aliases: normalizeStringList(row.aliases),
+    birthday: row.birthday,
+    cup: row.cup,
+    bust: row.bust,
+    waist: row.waist,
+    hip: row.hip,
+    career_from: row.career_from,
+    career_to: row.career_to,
+    minnano_url: row.minnano_url,
+    avatar_path: row.avatar_path,
+    tags: normalizeStringList(row.tags),
+    asset_expanded_at: row.asset_updated_at.toISOString(),
+  };
+}
+
+export async function getDesktopActresses(query?: string, tierId?: number) {
+  const name = query?.trim();
   const rows = await prisma.actress.findMany({
-    where,
-    include: { tier: true },
+    where: { tierId, ...(name ? { name: { contains: name } } : {}) },
+    include: actressWithTier,
     orderBy: { id: 'asc' },
   });
+  return rows.map(toDesktopActress);
+}
 
-  return rows.map(
-    (row): DesktopActress => ({
-      id: row.id,
-      name: row.name,
-      tierId: row.tierId,
-      tierName: row.tier.name,
-      video_count: row.video_count,
-      status: actressStatusFromCareerTo(row.career_to),
-      embyIds: normalizeEmbyIds(row.emby_id),
-      roman: row.roman,
-      aliases: normalizeStringList(row.aliases),
-      birthday: row.birthday || row.birth_date,
-      cup: row.cup || row.cup_size,
-      bust: row.bust,
-      waist: row.waist,
-      hip: row.hip,
-      career_from: row.career_from,
-      career_to: row.career_to,
-      minnano_url: row.minnano_url,
-      avatar_path: row.avatar_path,
-      tags: normalizeStringList(row.tags),
-      asset_expanded_at: row.asset_updated_at.toISOString(),
-    }),
-  );
+export async function getDesktopActress(id: number) {
+  const row = await prisma.actress.findUnique({ where: { id }, include: actressWithTier });
+  return row ? toDesktopActress(row) : null;
+}
+
+export async function searchDesktopActresses(input: string): Promise<DesktopActressSearchResult[]> {
+  const query = input.trim().toLowerCase();
+  if (!query) return [];
+
+  const rows = await prisma.$queryRaw<Array<Omit<DesktopActressSearchResult, 'status'> & { career_to: string }>>`
+    WITH matches AS (
+      SELECT a.id, a.name, a.tierId, t.name AS tierName, a.career_to,
+        CASE
+          WHEN lower(a.name) = ${query} THEN 1
+          WHEN instr(lower(a.name), ${query}) = 1 THEN 2
+          WHEN instr(lower(a.name), ${query}) > 0 THEN 3
+          WHEN instr(lower(a.roman), ${query}) > 0 OR EXISTS (
+            SELECT 1
+            FROM json_each(CASE WHEN json_valid(a.aliases) THEN a.aliases ELSE '[]' END) alias
+            WHERE alias.type = 'text' AND instr(lower(alias.value), ${query}) > 0
+          ) THEN 4
+        END AS match_rank
+      FROM Actress a JOIN Tier t ON t.id = a.tierId
+    )
+    SELECT id, name, tierId, tierName, career_to FROM matches
+    WHERE match_rank IS NOT NULL
+    ORDER BY match_rank, name, id LIMIT 30
+  `;
+  return rows.map(({ career_to, ...row }) => ({ ...row, status: actressStatusFromCareerTo(career_to) }));
 }
 
 export async function createDesktopActress(input: DesktopActressInput) {
@@ -378,7 +376,7 @@ export async function createDesktopActress(input: DesktopActressInput) {
         tierId: input.tierId,
         video_count: input.video_count,
         status: actressStatusFromCareerTo(careerTo),
-        emby_id: serializeEmbyIds(input.embyIds),
+        emby_id: toEmbyIdJson(input.embyIds),
         roman: input.roman?.trim() ?? '',
         aliases: serializeStringList(input.aliases),
         birthday: input.birthday?.trim() ?? '',
@@ -404,29 +402,7 @@ export async function createDesktopActress(input: DesktopActressInput) {
     });
     return row;
   });
-
-  return {
-    id: created.id,
-    name: created.name,
-    tierId: created.tierId,
-    tierName: created.tier.name,
-    video_count: created.video_count,
-    status: actressStatusFromCareerTo(created.career_to),
-    embyIds: normalizeEmbyIds(created.emby_id),
-    roman: created.roman,
-    aliases: normalizeStringList(created.aliases),
-    birthday: created.birthday,
-    cup: created.cup,
-    bust: created.bust,
-    waist: created.waist,
-    hip: created.hip,
-    career_from: created.career_from,
-    career_to: created.career_to,
-    minnano_url: created.minnano_url,
-    avatar_path: created.avatar_path,
-    tags: normalizeStringList(created.tags),
-    asset_expanded_at: created.asset_updated_at.toISOString(),
-  } as DesktopActress;
+  return toDesktopActress(created);
 }
 
 export async function updateDesktopActress(id: number, input: DesktopActressInput) {
@@ -445,7 +421,7 @@ export async function updateDesktopActress(id: number, input: DesktopActressInpu
         tierId: input.tierId,
         video_count: input.video_count,
         status: actressStatusFromCareerTo(careerTo),
-        emby_id: serializeEmbyIds(input.embyIds),
+        emby_id: toEmbyIdJson(input.embyIds),
         roman: input.roman?.trim() ?? '',
         aliases: serializeStringList(input.aliases),
         birthday: input.birthday?.trim() ?? '',
@@ -477,28 +453,7 @@ export async function updateDesktopActress(id: number, input: DesktopActressInpu
     return row;
   });
 
-  return {
-    id: updated.id,
-    name: updated.name,
-    tierId: updated.tierId,
-    tierName: updated.tier.name,
-    video_count: updated.video_count,
-    status: actressStatusFromCareerTo(updated.career_to),
-    embyIds: normalizeEmbyIds(updated.emby_id),
-    roman: updated.roman,
-    aliases: normalizeStringList(updated.aliases),
-    birthday: updated.birthday,
-    cup: updated.cup,
-    bust: updated.bust,
-    waist: updated.waist,
-    hip: updated.hip,
-    career_from: updated.career_from,
-    career_to: updated.career_to,
-    minnano_url: updated.minnano_url,
-    avatar_path: updated.avatar_path,
-    tags: normalizeStringList(updated.tags),
-    asset_expanded_at: updated.asset_updated_at.toISOString(),
-  } as DesktopActress;
+  return toDesktopActress(updated);
 }
 
 export async function scanDesktopTierStorage(tierId: number, rawPath: string) {
@@ -509,129 +464,6 @@ export async function scanDesktopTierStorage(tierId: number, rawPath: string) {
   const resolvedPath = resolveStoragePath(rawPath);
   const folders = await listChildDirectoryNames(resolvedPath);
   return { resolvedPath, folders };
-}
-
-export async function importDesktopTierFoldersAsActresses(
-  tierId: number,
-  folderNames: string[],
-): Promise<DesktopStorageBatchImportResult> {
-  const tier = await prisma.tier.findUnique({ where: { id: tierId }, select: { id: true, name: true } });
-  if (!tier) {
-    throw new Error('Tier not found');
-  }
-
-  const trimmed = folderNames.map((name) => name.trim());
-  const nonEmpty = trimmed.filter((name) => name.length > 0);
-  const uniqueByNormalized = new Map<string, string>();
-  for (const name of nonEmpty) {
-    const normalized = name.normalize('NFC').toLocaleLowerCase();
-    if (!uniqueByNormalized.has(normalized)) {
-      uniqueByNormalized.set(normalized, name);
-    }
-  }
-
-  const candidateNames = Array.from(uniqueByNormalized.values());
-  if (candidateNames.length === 0) {
-    return { created: [], skippedExisting: [], skippedEmpty: folderNames.length };
-  }
-
-  const existing = await prisma.actress.findMany({
-    where: {
-      name: {
-        in: candidateNames,
-      },
-    },
-    select: { name: true },
-  });
-  const existingNameSet = new Set(existing.map((row) => row.name.normalize('NFC').toLocaleLowerCase()));
-
-  const toCreateNames: string[] = [];
-  const skippedExisting: string[] = [];
-  for (const candidate of candidateNames) {
-    const normalized = candidate.normalize('NFC').toLocaleLowerCase();
-    if (existingNameSet.has(normalized)) {
-      skippedExisting.push(candidate);
-      continue;
-    }
-    toCreateNames.push(candidate);
-  }
-
-  if (toCreateNames.length === 0) {
-    return {
-      created: [],
-      skippedExisting: skippedExisting.sort((a, b) => a.localeCompare(b, 'ja')),
-      skippedEmpty: folderNames.length - nonEmpty.length,
-    };
-  }
-
-  const createdRows = await prisma.$transaction(async (tx) => {
-    const rows = await Promise.all(
-      toCreateNames.map((name) =>
-        tx.actress.create({
-          data: {
-            name,
-            tierId,
-            video_count: 0,
-            status: 'active',
-            emby_id: serializeEmbyIds([]),
-            roman: '',
-            aliases: serializeStringList([]),
-            birthday: '',
-            cup: '',
-            bust: '',
-            waist: '',
-            hip: '',
-            career_from: '',
-            career_to: '',
-            minnano_url: '',
-            avatar_path: '',
-            tags: serializeStringList([]),
-          },
-          include: { tier: true },
-        }),
-      ),
-    );
-    await tx.assetLog.createMany({
-      data: rows.map((row) => ({
-        actress_id: row.id,
-        actress_name: row.name,
-        action_type: 'CREATE',
-        video_delta: 0,
-      })),
-    });
-    return rows;
-  });
-
-  const created = createdRows.map(
-    (row): DesktopActress => ({
-      id: row.id,
-      name: row.name,
-      tierId: row.tierId,
-      tierName: row.tier.name,
-      video_count: row.video_count,
-      status: actressStatusFromCareerTo(row.career_to),
-      embyIds: normalizeEmbyIds(row.emby_id),
-      roman: row.roman,
-      aliases: normalizeStringList(row.aliases),
-      birthday: row.birthday || row.birth_date,
-      cup: row.cup || row.cup_size,
-      bust: row.bust,
-      waist: row.waist,
-      hip: row.hip,
-      career_from: row.career_from,
-      career_to: row.career_to,
-      minnano_url: row.minnano_url,
-      avatar_path: row.avatar_path,
-      tags: normalizeStringList(row.tags),
-      asset_expanded_at: row.asset_updated_at.toISOString(),
-    }),
-  );
-
-  return {
-    created,
-    skippedExisting: skippedExisting.sort((a, b) => a.localeCompare(b, 'ja')),
-    skippedEmpty: folderNames.length - nonEmpty.length,
-  };
 }
 
 export async function deleteDesktopActress(id: number) {

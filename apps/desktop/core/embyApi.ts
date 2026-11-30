@@ -12,13 +12,17 @@ interface EmbyPersonSearchResponse {
 
 const EMBY_REQUEST_TIMEOUT_MS = 15_000;
 
-async function fetchEmby(url: string) {
+async function fetchEmbyJson<T>(url: string, failureMessage: string): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), EMBY_REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`${failureMessage}${response.status} ${response.statusText}`.trim());
+    }
+    return (await response.json()) as T;
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
+    if (controller.signal.aborted) {
       throw new Error('Emby 请求超时，请检查服务地址和网络连接。');
     }
     throw error;
@@ -54,18 +58,16 @@ export async function fetchActressCountFromEmby(embyPersonIds: string[]): Promis
         Recursive: 'true',
         IncludeItemTypes: 'Movie,Video',
         PersonIds: personId,
+        Limit: '1',
         api_key: apiKey,
       });
       const url = `${baseUrl}/emby/Items?${params.toString()}`;
-      const response = await fetchEmby(url);
-      if (!response.ok) {
-        throw new Error(`Emby 影片数量请求失败：${response.status} ${response.statusText}`.trim());
-      }
-      const data = (await response.json()) as EmbyItemCountResponse;
-      if (typeof data.TotalRecordCount !== 'number' || data.TotalRecordCount < 0) {
+      const data = await fetchEmbyJson<EmbyItemCountResponse | null>(url, 'Emby 影片数量请求失败：');
+      const count = data?.TotalRecordCount;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
         throw new Error(`Emby 影片数量响应无效：${personId}`);
       }
-      return data.TotalRecordCount;
+      return count;
     }),
   );
 
@@ -92,14 +94,8 @@ export async function fetchEmbyIdsByName(actressName: string): Promise<string[]>
 
   const url = `${baseUrl}/emby/Persons?${params.toString()}`;
 
-  const response = await fetchEmby(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch data from Emby: ${response.status} ${response.statusText}`.trim());
-  }
-
-  const data = (await response.json()) as EmbyPersonSearchResponse;
-  if (data.Items && Array.isArray(data.Items)) {
-    return data.Items.filter(isEmbyPerson).map((person) => person.Id);
-  }
-  return [];
+  const data = await fetchEmbyJson<EmbyPersonSearchResponse | null>(url, 'Failed to fetch data from Emby: ');
+  if (!Array.isArray(data?.Items)) throw new Error('Emby 人物搜索响应无效。');
+  const ids = data.Items.filter(isEmbyPerson).map((person) => person.Id.trim());
+  return [...new Set(ids.filter(Boolean))];
 }
