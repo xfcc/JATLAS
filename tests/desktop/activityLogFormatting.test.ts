@@ -402,6 +402,44 @@ describe('activity log formatting', () => {
     ).toEqual([{ label: 'Emby ID', detail: '2 个 -> 2 个（内容已更新）' }]);
   });
 
+  it('counts avatar-only edits and identifies the change without logging file paths', () => {
+    const actress = {
+      id: 128,
+      name: 'Sample',
+      tierId: 1,
+      tierName: 'S',
+      video_count: 21,
+      status: 'active',
+      embyIds: [],
+      roman: '',
+      aliases: [],
+      birthday: '',
+      cup: '',
+      bust: '',
+      waist: '',
+      hip: '',
+      career_from: '',
+      career_to: '',
+      avatar_path: '',
+      minnano_url: '',
+      tags: [],
+      asset_expanded_at: '2026-06-01T00:00:00.000Z',
+    };
+    const original = { ...actress, avatar_path: '/local/old.jpg' };
+    const replacement = { ...actress, avatar_path: '/local/new.jpg' };
+
+    for (const [before, after, detail] of [
+      [actress, original, '已添加头像'],
+      [original, replacement, '已更换头像'],
+      [replacement, actress, '已移除头像'],
+    ] as const) {
+      const changes = getActressUpdateChanges(before, after);
+      expect(changes).toEqual([{ label: '头像', detail }]);
+      expect(formatActressUpdatedSummaryText(changes.length)).toBe('演员信息已更新，变更 1 项。');
+    }
+    expect(getActressUpdateChanges(original, { ...original, avatar_path: ' /local/old.jpg ' })).toEqual([]);
+  });
+
   it('formats actress creation and deletion snapshots without expanding Emby IDs', () => {
     const row = {
       id: 128,

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { IPC_CHANNELS, type IpcInvokeMap } from '../shared/ipc';
@@ -25,13 +25,11 @@ import {
   createDesktopTier,
   deleteDesktopActress,
   deleteDesktopTier,
-  getDesktopActress,
   getDesktopActresses,
   getDesktopAssetLogChart,
   getDesktopDashboardStats,
   getDesktopTiers,
   scanDesktopTierStorage,
-  searchDesktopActresses,
   updateDesktopActress,
   updateDesktopTier,
 } from '../core/desktopDataService';
@@ -360,12 +358,7 @@ function registerIpcHandlers() {
     return getDesktopTiers();
   });
 
-  handleDatabaseOperation(IPC_CHANNELS.LIST_ACTRESSES, async (query, tierId) => {
-    return getDesktopActresses(query, tierId);
-  });
-
-  handleDatabaseOperation(IPC_CHANNELS.SEARCH_ACTRESSES, searchDesktopActresses);
-  handleDatabaseOperation(IPC_CHANNELS.GET_ACTRESS, getDesktopActress);
+  handleDatabaseOperation(IPC_CHANNELS.LIST_ACTRESSES, getDesktopActresses);
 
   handleDatabaseOperation(IPC_CHANNELS.CREATE_ACTRESS, async (input) => {
     return createDesktopActress(input);
@@ -382,12 +375,12 @@ function registerIpcHandlers() {
 
   ipcMain.handle(IPC_CHANNELS.FETCH_MINNANO_PROFILE, async (_event, name: string, sourceUrl?: string) => {
     ensureDesktopReady();
-    const profile = await fetchMinnanoActressProfile(name, sourceUrl);
+    const profile = await fetchMinnanoActressProfile(name, sourceUrl, net.fetch);
     if (!profile.avatarUrl) {
       return profile;
     }
     try {
-      const avatarPath = await downloadAvatarToUserData(app.getPath('userData'), profile.avatarUrl, profile.matchedName || name);
+      const avatarPath = await downloadAvatarToUserData(app.getPath('userData'), profile.avatarUrl, profile.matchedName || name, net.fetch);
       return { ...profile, avatarPath };
     } catch {
       return profile;

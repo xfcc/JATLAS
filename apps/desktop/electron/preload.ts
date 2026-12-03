@@ -12,8 +12,6 @@ const IPC_CHANNELS = {
   SAVE_RUNTIME_CONFIG: 'desktop:save-runtime-config',
   LIST_TIERS: 'desktop:list-tiers',
   LIST_ACTRESSES: 'desktop:list-actresses',
-  SEARCH_ACTRESSES: 'desktop:search-actresses',
-  GET_ACTRESS: 'desktop:get-actress',
   CREATE_ACTRESS: 'desktop:create-actress',
   UPDATE_ACTRESS: 'desktop:update-actress',
   DELETE_ACTRESS: 'desktop:delete-actress',
@@ -51,8 +49,6 @@ export type DesktopApi = {
   listActresses: (
     ...args: IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['args']
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['result']>;
-  searchActresses: (query: string) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SEARCH_ACTRESSES]['result']>;
-  getActress: (id: number) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.GET_ACTRESS]['result']>;
   createActress: (
     input: IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['args'][0],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['result']>;
@@ -119,8 +115,6 @@ const desktopApi: DesktopApi = {
   saveRuntimeConfig: (config) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_RUNTIME_CONFIG, config),
   listTiers: () => ipcRenderer.invoke(IPC_CHANNELS.LIST_TIERS),
   listActresses: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIST_ACTRESSES, ...args),
-  searchActresses: (query) => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_ACTRESSES, query),
-  getActress: (id) => ipcRenderer.invoke(IPC_CHANNELS.GET_ACTRESS, id),
   createActress: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_ACTRESS, input),
   updateActress: (id, input) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_ACTRESS, id, input),
   deleteActress: (id) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_ACTRESS, id),

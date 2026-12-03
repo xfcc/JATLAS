@@ -1,5 +1,6 @@
 import type { DesktopActress, DesktopDashboardStats, DesktopTier } from '../../core/desktopDataService';
 import type { DesktopRuntimeConfig } from '../../core/configService';
+import { assetActressMetricFilters, type AssetActressMetric } from '../../shared/assetActressMetrics';
 
 const tiers: DesktopTier[] = [
   { id: 1, name: '核心收藏', video_limit: 80, total_video_limit: 240, status: 'active', actressCount: 3 },
@@ -20,6 +21,15 @@ const actresses: DesktopActress[] = [
   { ...baseActress, id: 5, name: '高桥未来', tierId: 2, tierName: '常规收藏', video_count: 28 },
   { ...baseActress, id: 6, name: '松田海', tierId: 3, tierName: '待整理', video_count: 31, status: 'retired', career_to: '2024' },
 ];
+
+function metricActresses(metric: AssetActressMetric) {
+  const matches = assetActressMetricFilters()[metric];
+  return actresses.filter((row) => matches({
+    ...row,
+    asset_updated_at: row.asset_expanded_at,
+    tier: { video_limit: tiers.find((tier) => tier.id === row.tierId)?.video_limit ?? null },
+  }));
+}
 
 const dashboard: DesktopDashboardStats = {
   m1: { totalCount: 6, activeCount: 5, retiredCount: 1, totalAssets: 297, overloadedAssets: 28 },
@@ -43,21 +53,17 @@ window.desktopApi = {
   getRuntimeConfig: async () => runtimeConfig,
   saveRuntimeConfig: async (config) => { runtimeConfig = { ...runtimeConfig, ...config }; return runtimeConfig; },
   listTiers: async () => tiers,
-  listActresses: async (query, tierId) => actresses.filter((row) =>
+  listActresses: async (query, tierId, metric) => (metric ? metricActresses(metric) : actresses).filter((row) =>
     (tierId === undefined || row.tierId === tierId) && (!query?.trim() || row.name.includes(query.trim())),
   ),
-  searchActresses: async (query) => {
-    const term = query.trim().toLowerCase();
-    return term ? actresses.filter(({ name, roman, aliases }) =>
-      [name, roman, ...aliases].some((value) => value.toLowerCase().includes(term)),
-    ).map(({ id, name, tierId, tierName, status }) => ({ id, name, tierId, tierName, status })) : [];
-  },
-  getActress: async (id) => actresses.find((row) => row.id === id) ?? null,
   createActress: async () => actresses[0], updateActress: async () => actresses[0], deleteActress: async () => ({ success: true }),
   fetchMinnanoProfile: async (name) => ({ matchedName: name, avatarUrl: '', roman: '', aliases: [], birthday: '', cup: '', bust: '', waist: '', hip: '', career_from: '', career_to: '', tags: [], sourceUrl: '' }),
   selectAvatarFile: async () => ({ canceled: true }),
   createTier: async () => tiers[0], updateTier: async () => tiers[0], deleteTier: async () => ({ success: true }),
-  getDashboard: async () => dashboard,
+  getDashboard: async () => ({
+    ...dashboard,
+    m2: { ...dashboard.m2, pendingUpdate: metricActresses('stale').length },
+  }),
   getAssetLogChart: async () => [
     { name: '2026-03', '收录扩张': 8, '资产入库': 10, '资产出库': 2 },
     { name: '2026-04', '收录扩张': -3, '资产入库': 2, '资产出库': 5 },

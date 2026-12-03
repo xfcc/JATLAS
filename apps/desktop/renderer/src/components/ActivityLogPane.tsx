@@ -7,6 +7,7 @@ type ActivityLogPaneProps = {
   failed: boolean;
   hasActivities: boolean;
   lines: ActivityTerminalLine[];
+  pendingActressFields?: number;
   bodyRef: MutableRefObject<HTMLDivElement | null>;
   lastLineRef: MutableRefObject<HTMLDivElement | null>;
   onCancel?: () => void;
@@ -38,6 +39,11 @@ export function ActivityLogPane(props: ActivityLogPaneProps) {
             </div>
           )}
         </div>
+      ) : null}
+      {props.open && props.pendingActressFields !== undefined ? (
+        <p className="activity-log-draft-status" role="status">
+          {props.pendingActressFields > 0 ? `有 ${props.pendingActressFields} 项更改待保存` : '暂无待保存的更改'}
+        </p>
       ) : null}
     </aside>
   );

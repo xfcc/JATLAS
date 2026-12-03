@@ -11,7 +11,6 @@ import type { DesktopBootstrapState } from '../../core/bootstrapService';
 import type {
   DesktopActress,
   DesktopActressInput,
-  DesktopActressSearchResult,
   DesktopAssetLogChartRow,
   DesktopDashboardStats,
   DesktopTier,
@@ -20,6 +19,7 @@ import type {
 import type { DesktopRuntimeConfig } from '../../core/configService';
 import type { TaskActivityEvent, TaskState } from '../../core/desktopTaskStore';
 import { actressStatusFromCareerTo } from '../../shared/actressProfileRules';
+import type { AssetActressMetric } from '../../shared/assetActressMetrics';
 import {
   formatActressCreatedSummaryText,
   formatActressDeletedSummaryText,
@@ -59,10 +59,9 @@ import { ActivityLogPane } from './components/ActivityLogPane';
 import { ActressEditorToolbar } from './components/ActressEditorToolbar';
 import { ActressNameCell } from './components/ActressNameCell';
 import { AssetsOverview } from './components/AssetsOverview';
-import { GlobalActressSearch } from './components/GlobalActressSearch';
 import { IntroPage } from './components/IntroPage';
 import { SettingsPage } from './components/SettingsPage';
-import { assetMetricCopy } from './metricCopy';
+import { assetActressMetricLabels, assetMetricCopy } from './metricCopy';
 import { defaultLogPaneWidth, getSplitPaneWidths, workspaceSplitterWidth } from './splitPaneState';
 import { getScannedFolders, type StorageScanSnapshot } from './storageScanState';
 import { getRetryableSyncTask, isTaskTerminal, trackDesktopTask } from './taskTracking';
@@ -75,9 +74,10 @@ import {
 import { buildAssetCategoryCards, parseTierLimitInput, workspaceTabs, type WorkspaceTab } from './workspaceNavigation';
 
 type EditorView =
-  | { kind: 'actress'; id: number | null; returnTierId?: number; returnToSearch?: boolean }
+  | { kind: 'actress'; id: number | null; returnTierId?: number; returnMetric?: AssetActressMetric }
   | { kind: 'tier'; id: number | null }
   | { kind: 'tier-detail'; id: number }
+  | { kind: 'asset-metric'; metric: AssetActressMetric }
   | null;
 
 const initialDatabaseUrl = 'file:./jatlas-desktop.db';
@@ -411,8 +411,6 @@ export function App() {
   const [tiers, setTiers] = useState<DesktopTier[]>([]);
   const [actresses, setActresses] = useState<DesktopActress[]>([]);
   const [query, setQuery] = useState('');
-  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  const [locatedActressId, setLocatedActressId] = useState<number | null>(null);
   const savedActressRow = useRef<DesktopActress | null>(null);
 
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -435,7 +433,6 @@ export function App() {
   const [minnanoFetching, setMinnanoFetching] = useState(false);
   const actressFormRevision = useRef(0);
   const [savedActressDraft, setSavedActressDraft] = useState<DesktopActressInput | null>(null);
-  const [actressFeedback, setActressFeedback] = useState('');
   const actressDraft: DesktopActressInput = {
     name: name.trim(),
     tierId,
@@ -458,12 +455,14 @@ export function App() {
 
   const [tab, setTab] = useState<WorkspaceTab>('assets');
   const [editorView, setEditorView] = useState<EditorView>(null);
-  const actressListTierId = editorView?.kind === 'tier-detail'
-    ? editorView.id
-    : editorView?.kind === 'actress' ? editorView.returnTierId : undefined;
-  const actressListTierRef = useRef(actressListTierId);
-  actressListTierRef.current = actressListTierId;
+  const actressListSource = editorView?.kind === 'tier-detail' ? editorView.id
+    : editorView?.kind === 'asset-metric' ? editorView.metric
+      : editorView?.kind === 'actress' ? editorView.returnMetric ?? editorView.returnTierId : undefined;
+  const actressListSourceRef = useRef(actressListSource);
+  actressListSourceRef.current = actressListSource;
   const actressListRequest = useRef(0);
+  const [loadedActressListSource, setLoadedActressListSource] = useState<typeof actressListSource>();
+  const [actressListLoadError, setActressListLoadError] = useState<string | null>(null);
   const [dashboardStats, setDashboardStats] = useState<DesktopDashboardStats | null>(null);
   const [assetChart, setAssetChart] = useState<DesktopAssetLogChartRow[] | null>(null);
 
@@ -478,6 +477,7 @@ export function App() {
   const [startingTask, setStartingTask] = useState(false);
   const [activePollingTaskId, setActivePollingTaskId] = useState<string | null>(null);
   const [activityHistory, setActivityHistory] = useState<ActivitySnapshot[]>([]);
+  const [actressEditorActivity, setActressEditorActivity] = useState<ActivitySnapshot | null>(null);
   const archivedTaskIdsRef = useRef<Set<string>>(new Set());
   const [isLogPaneOpen, setIsLogPaneOpen] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -505,22 +505,10 @@ export function App() {
     document.documentElement.dataset.theme = desktopThemeAttribute(themeMode);
   }, [themeMode]);
 
+  const editorId = editorView?.kind === 'asset-metric' ? editorView.metric : editorView?.id;
   useEffect(() => {
     operationPaneBodyRef.current?.scrollTo({ top: 0 });
-  }, [tab, editorView?.kind, editorView?.id]);
-
-  const canSearchActresses = !saving && !submitting && (!editorView || editorView.kind === 'tier-detail');
-
-  useEffect(() => {
-    const onSearchShortcut = (event: KeyboardEvent) => {
-      if (!canSearchActresses || event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
-      event.preventDefault();
-      setGlobalSearchOpen(true);
-    };
-    if (!bootstrap?.initialized) return;
-    window.addEventListener('keydown', onSearchShortcut);
-    return () => window.removeEventListener('keydown', onSearchShortcut);
-  }, [bootstrap?.initialized, canSearchActresses]);
+  }, [tab, editorView?.kind, editorId]);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -536,6 +524,21 @@ export function App() {
   const appendActivity = (activity: ActivitySnapshot) => {
     setIsLogPaneOpen(true);
     setActivityHistory((prev) => [activity, ...prev.filter((item) => item.activityId !== activity.activityId)].slice(0, 30));
+  };
+
+  const beginActressEditorActivity = (title: string, scope: string, summaryText: string) => {
+    setActressEditorActivity({
+      activityId: 'actress-editor',
+      title,
+      scope,
+      status: 'processing',
+      progress: 0,
+      total: 1,
+      summaryText,
+      events: [],
+      startedAt: new Date().toISOString(),
+    });
+    setIsLogPaneOpen(true);
   };
 
   const archiveTaskActivity = (task: TaskState, fallbackId: string) => {
@@ -557,15 +560,16 @@ export function App() {
       setActivePollingTaskId(null);
       setSyncTaskState(null);
       setActivityHistory([]);
+      setActressEditorActivity(null);
       archivedTaskIdsRef.current.clear();
       setEditorView(null);
-      setGlobalSearchOpen(false);
-      setLocatedActressId(null);
       setEditingId(null);
       setQuery('');
       setStorageScan(null);
       setTiers([]);
       setActresses([]);
+      setLoadedActressListSource(undefined);
+      setActressListLoadError(null);
       setDashboardStats(null);
       setAssetChart(null);
     }
@@ -610,14 +614,25 @@ export function App() {
     return () => { cancelled = true; };
   }, []);
 
-  const loadTierActresses = async (id: number) => {
+  const loadActressList = async (source: number | AssetActressMetric) => {
     const sourceDatabase = activeDatabaseUrlRef.current;
     const request = ++actressListRequest.current;
-    const rows = await window.desktopApi.listActresses(undefined, id);
-    if (activeDatabaseUrlRef.current !== sourceDatabase ||
-        actressListTierRef.current !== id ||
-        actressListRequest.current !== request) return;
-    setActresses(rows);
+    setActressListLoadError(null);
+    const isCurrent = () => activeDatabaseUrlRef.current === sourceDatabase &&
+      actressListSourceRef.current === source && actressListRequest.current === request;
+    try {
+      const rows = typeof source === 'number'
+        ? await window.desktopApi.listActresses(undefined, source)
+        : await window.desktopApi.listActresses(undefined, undefined, source);
+      if (!isCurrent()) return;
+      setActresses(rows);
+      setLoadedActressListSource(source);
+      setActressListLoadError(null);
+    } catch (e) {
+      if (!isCurrent()) return;
+      setActressListLoadError(e instanceof Error ? e.message : '加载演员列表失败');
+      throw e;
+    }
   };
 
   const loadDashboardData = async () => {
@@ -641,11 +656,11 @@ export function App() {
   const refreshAssetData = async () => {
     const sourceDatabase = activeDatabaseUrlRef.current;
     try {
-      const id = actressListTierRef.current;
+      const source = actressListSourceRef.current;
       await Promise.all([
         loadTiersOnly(),
         loadDashboardData(),
-        id !== undefined ? loadTierActresses(id) : undefined,
+        source !== undefined ? loadActressList(source) : undefined,
       ]);
     } catch (e) {
       if (sourceDatabase === activeDatabaseUrlRef.current) {
@@ -672,14 +687,14 @@ export function App() {
   }, [bootstrap?.configured, bootstrap?.initialized, tab]);
 
   useEffect(() => {
-    if (!bootstrap?.initialized || actressListTierId === undefined) return;
+    if (!bootstrap?.initialized || actressListSource === undefined) return;
     const sourceDatabase = activeDatabaseUrlRef.current;
-    void loadTierActresses(actressListTierId).catch((e) => {
-      if (sourceDatabase === activeDatabaseUrlRef.current && actressListTierRef.current === actressListTierId) {
-        appendActivity(createSimpleActivity('加载分类演员', e instanceof Error ? e.message : '加载分类演员失败', 'error'));
+    void loadActressList(actressListSource).catch((e) => {
+      if (sourceDatabase === activeDatabaseUrlRef.current && actressListSourceRef.current === actressListSource) {
+        appendActivity(createSimpleActivity('加载演员列表', e instanceof Error ? e.message : '加载演员列表失败', 'error'));
       }
     });
-  }, [bootstrap?.initialized, actressListTierId]);
+  }, [bootstrap?.initialized, actressListSource]);
 
   const beginPollTask = (taskId: string) => {
     stopPoll();
@@ -775,6 +790,7 @@ export function App() {
   const discardPendingProfileLookup = () => {
     actressFormRevision.current += 1;
     setMinnanoFetching(false);
+    setActressEditorActivity(null);
   };
 
   const onTierSyncEmbyIds = (id: number) => {
@@ -791,6 +807,23 @@ export function App() {
 
   const onTierBulkVideoSync = (id: number) =>
     startTrackedTask('批量刷新影片数量', () => window.desktopApi.startTierVideoSync(id));
+
+  const onMetricListSync = (metric: AssetActressMetric, kind: 'emby-id-sync' | 'video-count-sync') => {
+    const title = kind === 'emby-id-sync' ? '批量补全 Emby ID' : '批量刷新影片数量';
+    const sourceDatabase = activeDatabaseUrlRef.current;
+    return startTrackedTask(title, async () => {
+      const rows = await window.desktopApi.listActresses(undefined, undefined, metric);
+      if (sourceDatabase !== activeDatabaseUrlRef.current) return null;
+      if (rows.length === 0) {
+        appendActivity(createSimpleActivity(title, '当前名单没有演员。', 'skipped', assetActressMetricLabels[metric]));
+        return null;
+      }
+      const ids = rows.map((row) => row.id);
+      return kind === 'emby-id-sync'
+        ? window.desktopApi.startSyncEmbyIds(ids)
+        : window.desktopApi.startSyncMovieCounts(ids);
+    });
+  };
 
   const onRefreshActressVideoCount = (id: number) =>
     startTrackedTask('刷新影片数量', () => window.desktopApi.startSyncMovieCounts([id]));
@@ -1037,28 +1070,22 @@ export function App() {
 
   const openTierDetail = (id: number) => {
     setEditorView({ kind: 'tier-detail', id });
-    setLocatedActressId(null);
+    resetActressListNavigation(id);
+  };
+
+  const openAssetMetric = (metric: AssetActressMetric) => {
+    setEditorView({ kind: 'asset-metric', metric });
+    resetActressListNavigation(metric);
+  };
+
+  const resetActressListNavigation = (source: number | AssetActressMetric) => {
+    if (source !== actressListSource) {
+      setLoadedActressListSource(undefined);
+      setActressListLoadError(null);
+    }
     setStorageScan(null);
     setError(null);
     setQuery('');
-  };
-
-  const onSelectActressSearchResult = async (result: DesktopActressSearchResult, action: 'locate' | 'edit') => {
-    const database = activeDatabaseUrlRef.current;
-    const row = await window.desktopApi.getActress(result.id);
-    if (database !== activeDatabaseUrlRef.current) return;
-    if (!row) throw new Error('找不到这条演员记录，请重新搜索。');
-    setGlobalSearchOpen(false);
-    if (action === 'locate') {
-      setTab('assets');
-      openTierDetail(row.tierId);
-      setLocatedActressId(row.id);
-    } else {
-      onEdit(row, {
-        returnTierId: editorView?.kind === 'tier-detail' ? editorView.id : undefined,
-        returnToSearch: true,
-      });
-    }
   };
 
   const onSubmitTier = async () => {
@@ -1236,7 +1263,6 @@ export function App() {
     discardPendingProfileLookup();
     setEditingId(null);
     setSavedActressDraft(null);
-    setActressFeedback('');
     setName('');
     setVideoCount(0);
     setEmbyIdsInput('');
@@ -1260,23 +1286,18 @@ export function App() {
   const onFetchMinnanoProfile = async () => {
     const actorName = name.trim();
     if (!actorName) {
-      setError('请先填写演员名称。');
+      appendActivity(createSimpleActivity('获取 Minnano 更新', '请先填写演员名称。', 'error'));
       return;
     }
 
     setMinnanoFetching(true);
-    setActressFeedback('');
     const revision = actressFormRevision.current;
     setError(null);
-    setIsLogPaneOpen(true);
     const sourceUrl = minnanoUrlInput.trim();
-    appendActivity(
-      createSimpleActivity(
-        '获取 Minnano 更新',
-        sourceUrl ? `开始通过 Minnano 来源地址抓取资料：${sourceUrl}` : `开始基于「${actorName}」抓取资料。`,
-        'success',
-        actorName,
-      ),
+    beginActressEditorActivity(
+      '获取 Minnano 更新',
+      actorName,
+      sourceUrl ? `正在通过 Minnano 来源地址获取资料：${sourceUrl}` : `正在按「${actorName}」从 Minnano 获取资料。`,
     );
 
     try {
@@ -1312,28 +1333,29 @@ export function App() {
         fieldChanges.length > 0
           ? `已从 Minnano 填充 ${fieldChanges.length} 个字段：${fieldChanges.join('、')}。保存前不会写入数据库。`
           : 'Minnano 返回了页面，但没有解析到可填充字段。';
-      setActressFeedback('已获取资料');
       appendActivity(createSimpleActivity('获取 Minnano 更新', `${summary} 来源：${profile.sourceUrl}`, 'success', profile.matchedName || actorName));
     } catch (e) {
       if (revision !== actressFormRevision.current) return;
       const detail = e instanceof Error ? e.message : 'Minnano 抓取失败。';
-      setActressFeedback('获取失败');
       appendActivity(createSimpleActivity('获取 Minnano 更新', detail, 'error', actorName));
     } finally {
-      if (revision === actressFormRevision.current) setMinnanoFetching(false);
+      if (revision === actressFormRevision.current) {
+        setMinnanoFetching(false);
+        setActressEditorActivity(null);
+      }
     }
   };
 
   const onSubmitActress = async () => {
     if (!pendingActressFields || submitting || minnanoFetching) return;
     if (!actressDraft.name) {
-      setError('请填写演员名称。');
+      appendActivity(createSimpleActivity('保存演员', '请填写演员名称。', 'error'));
       return;
     }
     setSubmitting(true);
-    setActressFeedback('');
     setError(null);
     const input = actressDraft;
+    beginActressEditorActivity('保存演员', input.name, '正在保存演员资料。');
     const tierNameForInput = tiers.find((t) => t.id === input.tierId)?.name ?? `分类 #${input.tierId}`;
     const previousActresses = actresses;
     const previousRow = editingId === null ? null : previousActresses.find((row) => row.id === editingId) ?? savedActressRow.current;
@@ -1414,15 +1436,15 @@ export function App() {
           ),
         );
         syncActressForm(updated);
-        if (editorView?.kind !== 'actress' || !editorView.returnToSearch) {
+        if (editorView?.kind !== 'actress' || !editorView.returnMetric) {
           setEditorView({ kind: 'actress', id: updated.id, returnTierId: updated.tierId });
         }
       }
-      setActressFeedback('已保存');
+      setActressEditorActivity(null);
       await refreshAssetData();
     } catch (e) {
       setActresses(previousActresses);
-      setActressFeedback('保存失败');
+      setActressEditorActivity(null);
       appendActivity(createSimpleActivity('保存演员', e instanceof Error ? e.message : '保存演员失败', 'error', input.name));
     } finally {
       setSubmitting(false);
@@ -1431,10 +1453,9 @@ export function App() {
 
   const onEdit = (
     row: DesktopActress,
-    destination: { returnTierId?: number; returnToSearch?: boolean } = { returnTierId: row.tierId },
+    destination: { returnTierId?: number; returnMetric?: AssetActressMetric } = { returnTierId: row.tierId },
   ) => {
     discardPendingProfileLookup();
-    setActressFeedback('');
     syncActressForm(row);
     setEditorView({ kind: 'actress', id: row.id, ...destination });
   };
@@ -1473,8 +1494,8 @@ export function App() {
     if (editorView?.kind !== 'actress') return;
     resetForm();
     setError(null);
-    setEditorView(editorView.returnTierId ? { kind: 'tier-detail', id: editorView.returnTierId } : null);
-    if (editorView.returnToSearch) setGlobalSearchOpen(true);
+    setEditorView(editorView.returnMetric ? { kind: 'asset-metric', metric: editorView.returnMetric }
+      : editorView.returnTierId ? { kind: 'tier-detail', id: editorView.returnTierId } : null);
   };
 
   const onCreateTier = () => {
@@ -1550,41 +1571,43 @@ export function App() {
   };
 
   const activeTierDetail = editorView?.kind === 'tier-detail' ? tiers.find((row) => row.id === editorView.id) ?? null : null;
+  const activeAssetMetric = editorView?.kind === 'asset-metric' ? editorView.metric : null;
   const activeStoragePath = activeTierDetail ? (tierStoragePaths[String(activeTierDetail.id)] ?? storageRootPath).trim() : '';
   const activeScanSource = activeTierDetail && runtimeConfigBaseline
     ? { databaseUrl: runtimeConfigBaseline.databaseUrl, tierId: activeTierDetail.id, path: activeStoragePath }
     : null;
   const storageFolders = getScannedFolders(storageScan, activeScanSource);
   const activeTierId = activeTierDetail?.id;
-  const activeTierAllActresses = useMemo(
-    () => activeTierId === undefined ? [] : actresses.filter((row) => row.tierId === activeTierId),
-    [activeTierId, actresses],
+  const actressListLoaded = loadedActressListSource === actressListSource;
+  const activeListActresses = useMemo(
+    () => {
+      if (!actressListLoaded) return [];
+      if (activeAssetMetric) return actresses;
+      return activeTierId === undefined ? [] : actresses.filter((row) => row.tierId === activeTierId);
+    },
+    [actressListLoaded, activeAssetMetric, activeTierId, actresses],
   );
-  const activeTierActresses = useMemo(() => {
+  const visibleActresses = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const rows = normalizedQuery
-      ? activeTierAllActresses.filter((row) => row.name.toLocaleLowerCase().includes(normalizedQuery))
-      : activeTierAllActresses;
+      ? activeListActresses.filter((row) => {
+        const names = activeAssetMetric === 'all' ? [row.name, row.roman, ...row.aliases] : [row.name];
+        return names.some((name) => name.toLocaleLowerCase().includes(normalizedQuery));
+      })
+      : activeListActresses;
     return sortActresses(rows, tierActressSortKey, tierActressSortDirection);
-  }, [activeTierAllActresses, query, tierActressSortKey, tierActressSortDirection]);
-  useEffect(() => {
-    if (locatedActressId === null || !activeTierActresses.some((row) => row.id === locatedActressId)) return;
-    const row = operationPaneBodyRef.current?.querySelector<HTMLTableRowElement>(`[data-actress-id="${locatedActressId}"]`);
-    row?.scrollIntoView({ block: 'nearest' });
-    row?.focus({ preventScroll: true });
-    const timer = window.setTimeout(() => setLocatedActressId(null), 3000);
-    return () => window.clearTimeout(timer);
-  }, [activeTierActresses, locatedActressId]);
+  }, [activeAssetMetric, activeListActresses, query, tierActressSortKey, tierActressSortDirection]);
   const governanceCutoff = new Date();
   governanceCutoff.setMonth(governanceCutoff.getMonth() - 6);
-  const activeTierTotalVideoCount = activeTierAllActresses.reduce((sum, row) => sum + row.video_count, 0);
+  const activeTierTotalVideoCount = activeTierDetail ? activeListActresses.reduce((sum, row) => sum + row.video_count, 0) : 0;
   const activeTierMaintenanceCount = activeTierDetail
-    ? activeTierAllActresses.filter((row) => getAssetHealthStatus(row.video_count, activeTierDetail.video_limit) !== 'healthy').length
+    ? activeListActresses.filter((row) => getAssetHealthStatus(row.video_count, activeTierDetail.video_limit) !== 'healthy').length
     : 0;
-  const activeTierGovernanceCount = activeTierAllActresses.filter((row) => {
+  const activeTierGovernanceCount = activeTierDetail ? activeListActresses.filter((row) => {
     const updatedAt = new Date(row.asset_expanded_at).getTime();
     return !Number.isNaN(updatedAt) && updatedAt < governanceCutoff.getTime();
-  }).length;
+  }).length : 0;
+  const tierVideoLimits = useMemo(() => new Map(tiers.map((tier) => [tier.id, tier.video_limit])), [tiers]);
   const missingTierStoragePath = !activeScanSource?.path;
   const scanStorageDisabledReason = missingTierStoragePath
     ? '请先在配置中设置该分类的存储目录。'
@@ -1592,6 +1615,7 @@ export function App() {
       ? '正在扫描文件夹。'
       : undefined;
   const taskBusy = startingTask || Boolean(activePollingTaskId);
+  const metricListActionsDisabled = taskBusy || submitting || Boolean(actressListLoadError) || activeListActresses.length === 0;
   const importStorageDisabledReason = taskBusy
     ? '已有任务正在执行。'
     : !storageFolders
@@ -1622,11 +1646,15 @@ export function App() {
     [activityHistory],
   );
   const terminalLines = useMemo(
-    () => activeActivity ? [...historyLines, ...formatActivityTerminalLines(activeActivity)] : historyLines,
-    [historyLines, activeActivity],
+    () => [
+      ...historyLines,
+      ...(activeActivity ? formatActivityTerminalLines(activeActivity) : []),
+      ...(actressEditorActivity ? formatActivityTerminalLines(actressEditorActivity) : []),
+    ],
+    [historyLines, activeActivity, actressEditorActivity],
   );
   const terminalLineSignal = useMemo(() => terminalLines.map((line) => line.id).join('|'), [terminalLines]);
-  const hasRunningActivity = Boolean(activeActivity);
+  const hasRunningActivity = Boolean(activeActivity || actressEditorActivity);
   const activityHasFailure = (activity: ActivitySnapshot) =>
     activity.status.startsWith('error:') || activity.events.some((event) => event.result === 'error');
   const historyHasFailure = useMemo(() => activityHistory.some(activityHasFailure), [activityHistory]);
@@ -1746,11 +1774,6 @@ export function App() {
             <h1>JATLAS 资产控制台</h1>
           </div>
           <div className="workspace-header-actions">
-            {canSearchActresses ? (
-              <button type="button" aria-haspopup="dialog" onClick={() => setGlobalSearchOpen(true)} title="快捷键 Command/Ctrl + K">
-                全局演员搜索
-              </button>
-            ) : null}
             {!isLogPaneOpen ? (
               <button
                 type="button"
@@ -1764,13 +1787,6 @@ export function App() {
             ) : null}
           </div>
         </header>
-
-        <GlobalActressSearch
-          key={runtimeConfigBaseline?.databaseUrl}
-          open={globalSearchOpen}
-          onClose={() => setGlobalSearchOpen(false)}
-          onSelect={onSelectActressSearchResult}
-        />
 
         {!editorView ? (
           <nav className="workspace-tabs" aria-label="功能切换">
@@ -1794,11 +1810,9 @@ export function App() {
         {editorView?.kind === 'actress' ? (
           <ActressEditorToolbar
             pendingFields={pendingActressFields}
-            feedback={pendingActressFields && actressFeedback === '已保存' ? '' : actressFeedback}
             loadingProfile={minnanoFetching}
             saving={submitting}
             hasName={Boolean(actressDraft.name)}
-            backLabel={editorView.returnToSearch ? '返回搜索结果' : undefined}
             onBack={onLeaveActress}
             onFetch={() => void onFetchMinnanoProfile()}
             onSave={() => void onSubmitActress()}
@@ -1868,15 +1882,16 @@ export function App() {
         </section>
       ) : null}
 
-      {activeTierDetail ? (
+      {activeTierDetail || activeAssetMetric ? (
         <section style={{ marginBottom: 16, padding: 12, border: '1px solid var(--line)', borderRadius: 0 }}>
           <button type="button" onClick={() => setEditorView(null)} style={{ marginBottom: 12 }}>
             返回资产
           </button>
+          {activeTierDetail ? <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 16 }}>
             <div style={{ padding: 12, border: '1px solid var(--line)', borderRadius: 0 }}>
               <div style={{ fontSize: 12, color: 'var(--muted)' }}>演员数</div>
-              <div style={{ fontSize: 20, fontWeight: 700 }}>{activeTierAllActresses.length}</div>
+              <div style={{ fontSize: 20, fontWeight: 700 }}>{activeListActresses.length}</div>
             </div>
             <div style={{ padding: 12, border: '1px solid var(--line)', borderRadius: 0 }}>
               <div style={{ fontSize: 12, color: 'var(--muted)' }}>影片总数</div>
@@ -1932,25 +1947,41 @@ export function App() {
               </button>
             </div>
           </div>
+          </> : null}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>当前分类演员</h3>
-            <button type="button" onClick={() => onCreateActress(activeTierDetail.id)}>
+            <h3 style={{ margin: 0 }}>{activeAssetMetric ? `${assetActressMetricLabels[activeAssetMetric]} · ${actressListLoaded ? activeListActresses.length : '—'}` : '当前分类演员'}</h3>
+            {activeTierDetail ? <button type="button" onClick={() => onCreateActress(activeTierDetail.id)}>
               新增演员
-            </button>
+            </button> : null}
           </div>
+          {activeAssetMetric ? (
+            <div className="asset-metric-list-actions">
+              <div role="group" aria-label="名单批量操作" aria-describedby="asset-metric-list-scope">
+                <button type="button" onClick={() => void onMetricListSync(activeAssetMetric, 'emby-id-sync')} disabled={metricListActionsDisabled}>
+                  批量补全 Emby ID
+                </button>
+                <button type="button" onClick={() => void onMetricListSync(activeAssetMetric, 'video-count-sync')} disabled={metricListActionsDisabled}>
+                  批量刷新影片数量
+                </button>
+              </div>
+              <small id="asset-metric-list-scope">处理本名单全部演员</small>
+            </div>
+          ) : null}
           <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="在当前分类内搜索演员"
+              placeholder={activeAssetMetric === 'all' ? '按姓名、别名或英文名搜索'
+                : activeAssetMetric ? '在当前列表内搜索演员' : '在当前分类内搜索演员'}
               style={{ minWidth: 260 }}
             />
           </div>
-          <div style={{ border: '1px solid var(--line)', borderRadius: 0, overflow: 'hidden' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <div style={{ border: '1px solid var(--line)', borderRadius: 0, overflowX: 'auto' }}>
+            <table className="actress-list-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ background: 'transparent' }}>
-                  <th style={{ textAlign: 'left', padding: 8 }}>名称</th>
+                  <th style={{ textAlign: 'left', padding: 8 }}>演员</th>
+                  {activeAssetMetric ? <th style={{ textAlign: 'left', padding: 8 }}>所属分类</th> : null}
                   <th style={{ textAlign: 'left', padding: 8 }}>
                     <button type="button" className="table-sort-button" onClick={() => onSortTierActresses('video_count')}>
                       影片 {sortIndicator(tierActressSortKey === 'video_count', tierActressSortDirection)}
@@ -1981,12 +2012,11 @@ export function App() {
                 </tr>
               </thead>
               <tbody>
-                {activeTierActresses.map((row) => {
-                  const health = getAssetHealthStatus(row.video_count, activeTierDetail.video_limit);
+                {visibleActresses.map((row) => {
+                  const health = getAssetHealthStatus(row.video_count, tierVideoLimits.get(row.tierId) ?? null);
                   const missingEmbyId = row.embyIds.length === 0;
                   return (
-                    <tr key={row.id} data-actress-id={row.id} tabIndex={-1}
-                      className={locatedActressId === row.id ? 'located-actress-row' : undefined}>
+                    <tr key={row.id}>
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>
                         <ActressNameCell
                           name={row.name}
@@ -1995,6 +2025,7 @@ export function App() {
                           missingEmbyId={missingEmbyId}
                         />
                       </td>
+                      {activeAssetMetric ? <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>{row.tierName}</td> : null}
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>{row.video_count}</td>
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>{row.cup || '-'}</td>
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>{formatActressAge(row.birthday, row.career_to)}</td>
@@ -2005,16 +2036,15 @@ export function App() {
                         <span className={`asset-health-badge is-${health}`}>{assetHealthLabel(health)}</span>
                       </td>
                       <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>{formatDisplayDateTime(row.asset_expanded_at)}</td>
-                      <td style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>
+                      <td className="actress-row-actions" style={{ padding: 8, borderTop: '1px solid var(--line-soft)' }}>
                         <button
                           aria-label={`刷新 ${row.name} 的影片数量`}
                           onClick={() => void onRefreshActressVideoCount(row.id)}
                           disabled={taskBusy}
-                          style={{ marginRight: 8 }}
                         >
                           刷新
                         </button>
-                        <button aria-label={`编辑演员 ${row.name}`} onClick={() => onEdit(row)} style={{ marginRight: 8 }}>
+                        <button aria-label={`编辑演员 ${row.name}`} onClick={() => onEdit(row, activeAssetMetric ? { returnMetric: activeAssetMetric } : undefined)}>
                           编辑
                         </button>
                         <button aria-label={`删除演员 ${row.name}`} className="danger-action-button" onClick={() => void onDelete(row.id)} disabled={submitting}>
@@ -2024,10 +2054,12 @@ export function App() {
                     </tr>
                   );
                 })}
-                {activeTierActresses.length === 0 ? (
+                {visibleActresses.length === 0 ? (
                   <tr>
-                    <td style={{ padding: 10 }} colSpan={8}>
-                      当前分类下没有演员。
+                    <td style={{ padding: 10 }} colSpan={activeAssetMetric ? 9 : 8}>
+                      {actressListLoadError ?? (!actressListLoaded ? '正在加载演员…'
+                        : query.trim() ? '没有符合搜索条件的演员。'
+                          : activeAssetMetric ? '当前指标下没有演员。' : '当前分类下没有演员。')}
                     </td>
                   </tr>
                 ) : null}
@@ -2172,6 +2204,7 @@ export function App() {
           stats={dashboardStats}
           chart={assetChart}
           categories={assetCategoryCards}
+          onOpenMetric={openAssetMetric}
           onOpenCategory={(id) => {
             const tier = tiers.find((row) => row.id === id);
             if (tier) void onOpenTierDetail(tier);
@@ -2227,6 +2260,7 @@ export function App() {
         failed={hasFailedActivity}
         hasActivities={hasRunningActivity || activityHistory.length > 0}
         lines={terminalLines}
+        pendingActressFields={editorView?.kind === 'actress' ? pendingActressFields : undefined}
         bodyRef={activityLogBodyRef}
         lastLineRef={activityLogLastLineRef}
         onCancel={activePollingTaskId ? () => void onCancelSyncTask() : undefined}

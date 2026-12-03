@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { actressStatusFromCareerTo } from '../shared/actressProfileRules';
+import { assetActressMetricFilters, type AssetActressMetric } from '../shared/assetActressMetrics';
 import { normalizeEmbyIdList, toEmbyIdJson } from './embyIdJsonDesktop';
 import { listChildDirectoryNames, resolveStoragePath } from './storagePath';
 import { prisma } from './prismaClient';
@@ -90,8 +91,6 @@ export type DesktopActressInput = {
   avatar_path?: string;
   tags?: string[];
 };
-
-export type DesktopActressSearchResult = Pick<DesktopActress, 'id' | 'name' | 'tierId' | 'tierName' | 'status'>;
 
 function normalizeStringList(value: string): string[] {
   try {
@@ -209,24 +208,19 @@ export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats>
     },
   });
 
+  const metricFilters = assetActressMetricFilters();
   const totalCount = actresses.length;
-  const activeCount = actresses.filter((a) => actressStatusFromCareerTo(a.career_to) === 'active').length;
+  const activeCount = actresses.filter(metricFilters.active).length;
   const retiredCount = totalCount - activeCount;
   const totalAssets = actresses.reduce((sum, a) => sum + a.video_count, 0);
 
-  const overloadedAssets = actresses
-    .filter((a) => a.tier.video_limit !== null && a.video_count > a.tier.video_limit)
+  const overLimitActresses = actresses.filter(metricFilters['over-limit']);
+  const overloadedAssets = overLimitActresses
     .reduce((sum, a) => sum + (a.video_count - (a.tier.video_limit ?? 0)), 0);
 
   const pendingEmbyLink = actresses.filter((a) => normalizeEmbyIdList(a.emby_id).length === 0).length;
-  const pendingManagement = actresses.filter(
-    (a) => a.tier.video_limit !== null && a.video_count > a.tier.video_limit,
-  ).length;
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  const pendingUpdate = actresses.filter(
-    (a) => actressStatusFromCareerTo(a.career_to) === 'active' && new Date(a.asset_updated_at) < thirtyDaysAgo,
-  ).length;
+  const pendingManagement = overLimitActresses.length;
+  const pendingUpdate = actresses.filter(metricFilters.stale).length;
 
   const tierDistribution = new Map<number, { name: string; count: number; total_video_count: number }>();
   for (const actress of actresses) {
@@ -299,7 +293,7 @@ export async function getDesktopAssetLogChart(): Promise<DesktopAssetLogChartRow
   return [...monthMap.values()];
 }
 
-const actressWithTier = { tier: { select: { name: true } } } satisfies Prisma.ActressInclude;
+const actressWithTier = { tier: { select: { name: true, video_limit: true } } } satisfies Prisma.ActressInclude;
 
 function toDesktopActress(row: Prisma.ActressGetPayload<{ include: typeof actressWithTier }>): DesktopActress {
   return {
@@ -326,45 +320,15 @@ function toDesktopActress(row: Prisma.ActressGetPayload<{ include: typeof actres
   };
 }
 
-export async function getDesktopActresses(query?: string, tierId?: number) {
+export async function getDesktopActresses(query?: string, tierId?: number, metric?: AssetActressMetric) {
   const name = query?.trim();
   const rows = await prisma.actress.findMany({
     where: { tierId, ...(name ? { name: { contains: name } } : {}) },
     include: actressWithTier,
     orderBy: { id: 'asc' },
   });
-  return rows.map(toDesktopActress);
-}
-
-export async function getDesktopActress(id: number) {
-  const row = await prisma.actress.findUnique({ where: { id }, include: actressWithTier });
-  return row ? toDesktopActress(row) : null;
-}
-
-export async function searchDesktopActresses(input: string): Promise<DesktopActressSearchResult[]> {
-  const query = input.trim().toLowerCase();
-  if (!query) return [];
-
-  const rows = await prisma.$queryRaw<Array<Omit<DesktopActressSearchResult, 'status'> & { career_to: string }>>`
-    WITH matches AS (
-      SELECT a.id, a.name, a.tierId, t.name AS tierName, a.career_to,
-        CASE
-          WHEN lower(a.name) = ${query} THEN 1
-          WHEN instr(lower(a.name), ${query}) = 1 THEN 2
-          WHEN instr(lower(a.name), ${query}) > 0 THEN 3
-          WHEN instr(lower(a.roman), ${query}) > 0 OR EXISTS (
-            SELECT 1
-            FROM json_each(CASE WHEN json_valid(a.aliases) THEN a.aliases ELSE '[]' END) alias
-            WHERE alias.type = 'text' AND instr(lower(alias.value), ${query}) > 0
-          ) THEN 4
-        END AS match_rank
-      FROM Actress a JOIN Tier t ON t.id = a.tierId
-    )
-    SELECT id, name, tierId, tierName, career_to FROM matches
-    WHERE match_rank IS NOT NULL
-    ORDER BY match_rank, name, id LIMIT 30
-  `;
-  return rows.map(({ career_to, ...row }) => ({ ...row, status: actressStatusFromCareerTo(career_to) }));
+  const matchingRows = metric === undefined ? rows : rows.filter(assetActressMetricFilters()[metric]);
+  return matchingRows.map(toDesktopActress);
 }
 
 export async function createDesktopActress(input: DesktopActressInput) {

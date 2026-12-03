@@ -4,10 +4,8 @@ import path from 'path';
 import { initializeDatabaseForDesktop } from '../../apps/desktop/core/bootstrapService';
 import {
   getDesktopActresses,
-  getDesktopActress,
   getDesktopAssetLogChart,
   getDesktopDashboardStats,
-  searchDesktopActresses,
 } from '../../apps/desktop/core/desktopDataService';
 import { prisma, resetDesktopPrismaClient } from '../../apps/desktop/core/prismaClient';
 
@@ -82,6 +80,35 @@ describe('desktop data service with SQLite', () => {
     expect(rows.map((row) => row.name)).toEqual(['Sample A']);
   });
 
+  it('returns the actors counted by each dashboard metric across tiers', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] });
+    jest.setSystemTime(new Date(2026, 11, 3, 12));
+    const limited = await prisma.tier.create({ data: { name: 'Limited', video_limit: 10 } });
+    const unlimited = await prisma.tier.create({ data: { name: 'Unlimited', video_limit: null } });
+    const oldDate = new Date(2026, 10, 2, 12);
+    await prisma.actress.createMany({ data: [
+      { name: 'Over', tierId: limited.id, video_count: 11, career_to: '  ', status: 'retired', asset_updated_at: oldDate },
+      { name: 'At limit', tierId: limited.id, video_count: 10, asset_updated_at: new Date(2026, 10, 3, 12) },
+      { name: 'Retired', tierId: limited.id, video_count: 12, career_to: '2020', status: 'active', asset_updated_at: oldDate },
+      { name: 'Unlimited', tierId: unlimited.id, video_count: 200, asset_updated_at: oldDate },
+    ] });
+
+    const stats = await getDesktopDashboardStats();
+    const cases = [
+      ['all', stats.m1.totalCount, ['Over', 'At limit', 'Retired', 'Unlimited']],
+      ['active', stats.m1.activeCount, ['Over', 'At limit', 'Unlimited']],
+      ['retired', stats.m1.retiredCount, ['Retired']],
+      ['over-limit', stats.m2.pendingManagement, ['Over', 'Retired']],
+      ['stale', stats.m2.pendingUpdate, ['Over', 'Unlimited']],
+    ] as const;
+
+    for (const [filter, count, expected] of cases) {
+      const rows = await getDesktopActresses(undefined, undefined, filter);
+      expect(rows.map((row) => row.name)).toEqual(expected);
+      expect(rows).toHaveLength(count);
+    }
+  });
+
   it('keeps explicitly cleared profile fields empty in the actor list', async () => {
     const tier = await prisma.tier.create({ data: { name: 'S' } });
     await prisma.actress.create({
@@ -91,25 +118,18 @@ describe('desktop data service with SQLite', () => {
     expect(await getDesktopActresses()).toMatchObject([{ birthday: '', cup: '' }]);
   });
 
-  it('searches globally by name, alias and romanization, ranking exact names first', async () => {
+  it('loads alternate names for all-actor list search and tolerates malformed legacy aliases', async () => {
     const first = await prisma.tier.create({ data: { name: 'First' } });
     const second = await prisma.tier.create({ data: { name: 'Second' } });
     const alias = await prisma.actress.create({ data: {
       name: '鈴木', roman: 'Suzuki Aya', aliases: '["佐藤"]', tierId: first.id, video_count: 1,
     } });
-    const exact = await prisma.actress.create({ data: {
+    const legacy = await prisma.actress.create({ data: {
       name: '佐藤', aliases: 'malformed legacy data', tierId: second.id, video_count: 2, career_to: '2020年',
     } });
-    await prisma.actress.create({ data: { name: '永井_', tierId: first.id, video_count: 0 } });
-
-    expect(await searchDesktopActresses(' 佐藤 ')).toEqual([
-      { id: exact.id, tierId: second.id, tierName: 'Second', name: '佐藤', status: 'retired' },
-      { id: alias.id, tierId: first.id, tierName: 'First', name: '鈴木', status: 'active' },
+    expect(await getDesktopActresses(undefined, undefined, 'all')).toMatchObject([
+      { id: alias.id, name: '鈴木', roman: 'Suzuki Aya', aliases: ['佐藤'], tierName: 'First' },
+      { id: legacy.id, name: '佐藤', aliases: [], tierName: 'Second' },
     ]);
-    expect(await searchDesktopActresses('sUZUKI')).toMatchObject([{ id: alias.id }]);
-    expect(await searchDesktopActresses('_')).toMatchObject([{ name: '永井_' }]);
-    expect(await searchDesktopActresses('   ')).toEqual([]);
-    expect(await getDesktopActress(alias.id)).toMatchObject({ id: alias.id, aliases: ['佐藤'] });
-    expect(await getDesktopActress(-1)).toBeNull();
   });
 });

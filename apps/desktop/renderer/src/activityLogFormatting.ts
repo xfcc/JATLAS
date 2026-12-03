@@ -241,6 +241,12 @@ export function getActressUpdateChanges(before: DesktopActress, after: DesktopAc
   if (before.minnano_url !== after.minnano_url) {
     changes.push({ label: 'Minnano 来源地址', detail: `${formatTextValue(before.minnano_url)} -> ${formatTextValue(after.minnano_url)}` });
   }
+  const previousAvatar = normalizeOptionalValue(before.avatar_path);
+  const nextAvatar = normalizeOptionalValue(after.avatar_path);
+  if (previousAvatar !== nextAvatar) {
+    const detail = !previousAvatar ? '已添加头像' : !nextAvatar ? '已移除头像' : '已更换头像';
+    changes.push({ label: '头像', detail });
+  }
   if (!sameStringList(before.tags, after.tags)) {
     changes.push({ label: '标签', detail: `${formatStringListValue(before.tags)} -> ${formatStringListValue(after.tags)}` });
   }

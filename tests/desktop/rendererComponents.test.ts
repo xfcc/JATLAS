@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AssetsOverview } from '../../apps/desktop/renderer/src/components/AssetsOverview';
 import { ActivityLogPane } from '../../apps/desktop/renderer/src/components/ActivityLogPane';
+import { ActressEditorToolbar } from '../../apps/desktop/renderer/src/components/ActressEditorToolbar';
 import { ActressNameCell } from '../../apps/desktop/renderer/src/components/ActressNameCell';
 import { IntroPage } from '../../apps/desktop/renderer/src/components/IntroPage';
 import { SettingsPage } from '../../apps/desktop/renderer/src/components/SettingsPage';
@@ -13,7 +14,7 @@ describe('renderer components', () => {
     expect(html).toContain('把影片资产重新纳入');
   });
 
-  it('renders metric definitions and category capacity separately', () => {
+  it('separates actress list actions from read-only asset totals and category capacity', () => {
     const html = renderToStaticMarkup(React.createElement(AssetsOverview, {
       stats: {
         m1: { totalCount: 2, activeCount: 2, retiredCount: 0, totalAssets: 130, overloadedAssets: 30 },
@@ -23,11 +24,22 @@ describe('renderer components', () => {
       chart: [],
       categories: [{ id: 1, name: '核心收藏', actressCount: 2, totalVideoCount: 130, overloadedVideoCount: 30, healthyCapacity: 100, usageText: '130.0%' }],
       onOpenCategory: () => undefined,
+      onOpenMetric: () => undefined,
     }));
 
     expect(html).toContain('单人超限影片');
     expect(html).toContain('容量超出');
     expect(html).toContain('130.0%');
+    const summary = html.match(/<dl class="asset-summary-grid">([\s\S]*?)<\/dl>/)?.[1] ?? '';
+    expect(summary).toContain('影片总数');
+    expect(summary).toContain('单人超限影片');
+    expect(summary).toContain('待绑定 Emby');
+    expect(summary).not.toContain('<button');
+    const metricButtons = Array.from(html.matchAll(/<button type="button" class="asset-metric-card asset-metric-link">(.*?)<\/button>/g), ([, content]) => content);
+    expect(metricButtons).toHaveLength(5);
+    for (const label of ['全部演员', '现役演员', '引退演员', '单人超限演员', '30 天未扩增']) {
+      expect(metricButtons.some((content) => content.includes(label) && content.includes('查看列表'))).toBe(true);
+    }
   });
 
   it('gives repeated category actions distinct accessible names', () => {
@@ -80,9 +92,55 @@ describe('renderer components', () => {
       missingEmbyId: false,
     }));
 
-    expect(retiredHtml).toContain('class="actress-name-cell is-retired"');
-    expect(retiredHtml).toContain('aria-label="已引退"');
-    expect(retiredHtml).toContain('[引退]');
-    expect(activeHtml).not.toContain('[引退]');
+    expect(retiredHtml).toContain('松田海<span class="actress-retired-marker" role="img" aria-label="引退" title="引退"></span>');
+    expect(retiredHtml).not.toContain('已引退');
+    expect(activeHtml).not.toContain('actress-retired-marker');
+  });
+
+  it('reserves an avatar slot with a decorative fallback for actors with or without an image', () => {
+    const actor = { name: '松田海', retired: false, missingEmbyId: false };
+    const withImage = renderToStaticMarkup(React.createElement(ActressNameCell, {
+      ...actor,
+      avatarSrc: 'file:///tmp/portrait.jpg',
+    }));
+    const withoutImage = renderToStaticMarkup(React.createElement(ActressNameCell, actor));
+
+    for (const html of [withImage, withoutImage]) {
+      expect(html).toContain('class="actress-avatar" aria-hidden="true">松');
+      expect(html).toContain('class="actress-name-text">松田海');
+    }
+    expect(withImage).toContain('src="file:///tmp/portrait.jpg" alt="" loading="lazy"');
+    expect(withoutImage).not.toContain('<img');
+  });
+
+  it('shows pending actor changes in the operation log pane', () => {
+    const html = renderToStaticMarkup(React.createElement(ActivityLogPane, {
+      pendingActressFields: 2,
+      open: true,
+      running: false,
+      failed: false,
+      hasActivities: false,
+      lines: [],
+      bodyRef: { current: null },
+      lastLineRef: { current: null },
+      onClose: () => undefined,
+    }));
+
+    expect(html).toContain('有 2 项更改待保存');
+  });
+
+  it('keeps operation feedback out of the actor toolbar while retaining button busy state', () => {
+    const html = renderToStaticMarkup(React.createElement(ActressEditorToolbar, {
+      pendingFields: 2,
+      loadingProfile: true,
+      saving: false,
+      hasName: true,
+      onBack: () => undefined,
+      onFetch: () => undefined,
+      onSave: () => undefined,
+    }));
+
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain('role="status"');
   });
 });

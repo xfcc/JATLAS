@@ -46,13 +46,18 @@ export async function copyAvatarToUserData(userDataPath: string, sourcePath: str
   return destination;
 }
 
-export async function downloadAvatarToUserData(userDataPath: string, avatarUrl: string, actressName: string) {
+export async function downloadAvatarToUserData(
+  userDataPath: string,
+  avatarUrl: string,
+  actressName: string,
+  request: (url: string, options: RequestInit) => Promise<Response> = fetch,
+) {
   const parsed = new URL(avatarUrl);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('头像地址必须是 http 或 https。');
   }
 
-  const response = await fetch(parsed.toString(), { signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS) });
+  const response = await request(parsed.toString(), { signal: AbortSignal.timeout(AVATAR_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`头像下载失败：${response.status} ${response.statusText}`.trim());
   }

@@ -1,3 +1,5 @@
+import type { AssetActressMetric } from '../../shared/assetActressMetrics';
+
 export const assetMetricCopy = {
   actressOverLimitVideos: {
     label: '单人超限影片',
@@ -24,3 +26,11 @@ export const assetMetricCopy = {
     description: '资产数量最后一次增加时间早于 6 个月前。',
   },
 } as const;
+
+export const assetActressMetricLabels: Record<AssetActressMetric, string> = {
+  all: '全部演员',
+  active: '现役演员',
+  retired: '引退演员',
+  'over-limit': assetMetricCopy.actressesOverLimit.label,
+  stale: assetMetricCopy.activeNotUpdatedThirtyDays.label,
+};

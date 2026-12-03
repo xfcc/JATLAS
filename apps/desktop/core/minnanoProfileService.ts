@@ -20,9 +20,8 @@ const MINNANO_PROFILE_PATH = /^\/actress\d+\.html$/i;
 const MINNANO_TIMEOUT_MS = 15_000;
 const MINNANO_HEADERS = {
   'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8,zh-CN;q=0.7',
-  'User-Agent':
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
 };
+type MinnanoRequest = (url: string, options: RequestInit) => Promise<Response>;
 
 function decodeHtml(value: string) {
   return value
@@ -192,12 +191,26 @@ function parseAliases(html: string) {
   return unique(values);
 }
 
+function readCanonicalUrl(html: string) {
+  return firstMatch(html, /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i);
+}
+
+function minnanoDetailUrl(value: string) {
+  if (!value) return '';
+  try {
+    const url = new URL(value, MINNANO_BASE_URL);
+    return url.origin === MINNANO_BASE_URL && MINNANO_PROFILE_PATH.test(url.pathname) ? url.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function parseMinnanoActressProfileHtml(html: string, fallbackUrl: string): MinnanoActressProfile {
   const jsonLd = parseJsonLd(html);
   const titleNames = parseTitleNames(html);
   const size = parseSize(parseProfileValue(html, 'サイズ'));
   const career = parseCareerPeriod(parseProfileValue(html, 'AV出演期間'));
-  const canonical = firstMatch(html, /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i);
+  const canonical = readCanonicalUrl(html);
 
   const profile = {
     sourceUrl: jsonLd.sourceUrl || canonical || fallbackUrl,
@@ -221,12 +234,20 @@ export function parseMinnanoActressProfileHtml(html: string, fallbackUrl: string
   return profile;
 }
 
-async function fetchMinnanoProfilePage(url: string) {
-  const response = await fetch(url, { headers: MINNANO_HEADERS, signal: AbortSignal.timeout(MINNANO_TIMEOUT_MS) });
-  if (!response.ok) {
-    throw new Error(`Minnano 详情请求失败：${response.status} ${response.statusText}`.trim());
+async function requestMinnanoPage(request: MinnanoRequest, url: string) {
+  const response = await request(url, { headers: MINNANO_HEADERS, signal: AbortSignal.timeout(MINNANO_TIMEOUT_MS) });
+  if (response.headers?.get('cf-mitigated') === 'challenge') {
+    throw new Error('Minnano 要求浏览器验证。请在浏览器确认站点可访问后再试。');
   }
-  return parseMinnanoActressProfileHtml(await response.text(), response.url || url);
+  if (!response.ok) {
+    throw new Error(`Minnano 请求失败：${response.status} ${response.statusText}`.trim());
+  }
+  return { html: await response.text(), responseUrl: response.url };
+}
+
+async function fetchMinnanoProfilePage(request: MinnanoRequest, url: string) {
+  const { html, responseUrl } = await requestMinnanoPage(request, url);
+  return parseMinnanoActressProfileHtml(html, responseUrl || url);
 }
 
 function normalizeSearchName(name: string) {
@@ -250,28 +271,27 @@ function matchingSearchResultPaths(html: string, query: string) {
   return Array.from(matchingPaths);
 }
 
-export async function fetchMinnanoActressProfile(name: string, sourceUrl?: string): Promise<MinnanoActressProfile> {
+export async function fetchMinnanoActressProfile(
+  name: string,
+  sourceUrl?: string,
+  request: MinnanoRequest = fetch,
+): Promise<MinnanoActressProfile> {
   if (!name.trim()) {
     throw new Error('请先填写演员名称。');
   }
 
   const directUrl = sourceUrl ? normalizeMinnanoProfileUrl(sourceUrl) : '';
   if (directUrl) {
-    return fetchMinnanoProfilePage(directUrl);
+    return fetchMinnanoProfilePage(request, directUrl);
   }
 
   const query = normalizeSearchName(name);
   const url = `${MINNANO_BASE_URL}/search_result.php?search_scope=actress&search_word=${encodeURIComponent(query)}`;
-  const response = await fetch(url, { headers: MINNANO_HEADERS, signal: AbortSignal.timeout(MINNANO_TIMEOUT_MS) });
-
-  if (!response.ok) {
-    throw new Error(`Minnano 请求失败：${response.status} ${response.statusText}`.trim());
-  }
-
-  const html = await response.text();
-  const resultUrl = new URL(response.url || url);
-  if (resultUrl.origin === MINNANO_BASE_URL && MINNANO_PROFILE_PATH.test(resultUrl.pathname)) {
-    return parseMinnanoActressProfileHtml(html, resultUrl.toString());
+  const { html, responseUrl } = await requestMinnanoPage(request, url);
+  // Electron net.fetch can omit Response.url after following a redirect.
+  const resultUrl = minnanoDetailUrl(responseUrl) || minnanoDetailUrl(readCanonicalUrl(html));
+  if (resultUrl) {
+    return { ...parseMinnanoActressProfileHtml(html, resultUrl), sourceUrl: resultUrl };
   }
 
   const [matchedPath, secondMatch] = matchingSearchResultPaths(html, query);
@@ -282,5 +302,5 @@ export async function fetchMinnanoActressProfile(name: string, sourceUrl?: strin
     throw new Error('Minnano 没有找到姓名匹配的演员，请检查姓名，或填写 Minnano 网页地址后重试。');
   }
 
-  return fetchMinnanoProfilePage(`${MINNANO_BASE_URL}/${matchedPath}`);
+  return fetchMinnanoProfilePage(request, `${MINNANO_BASE_URL}/${matchedPath}`);
 }

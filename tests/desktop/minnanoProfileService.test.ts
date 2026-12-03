@@ -22,6 +22,32 @@ describe('minnano profile service', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('search_word=%E5%A5%A5%E7%94%B0%E5%92%B2');
   });
 
+  it('recognizes the detail page after Electron following a redirect omits the response URL', async () => {
+    const request = jest.fn().mockResolvedValue(new Response(
+      `<link rel="canonical" href="${profileUrl}">${profileHtml}`,
+    ));
+    await expect(fetchMinnanoActressProfile('奥田咲', undefined, request))
+      .resolves.toMatchObject({ sourceUrl: profileUrl, roman: 'Okuda Saki' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, profileUrl])('reports a site challenge for either route (%s)', async (sourceUrl) => {
+    const request = jest.fn().mockResolvedValue(new Response('Just a moment', {
+      status: 403, headers: { 'cf-mitigated': 'challenge' },
+    }));
+    await expect(fetchMinnanoActressProfile('奥田咲', sourceUrl, request))
+      .rejects.toThrow('Minnano 要求浏览器验证');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat a search page canonical link as a profile', async () => {
+    const request = jest.fn().mockResolvedValue(new Response(
+      '<link rel="canonical" href="https://www.minnano-av.com/search_result.php"><h1>Search <span>0</span></h1>',
+    ));
+    await expect(fetchMinnanoActressProfile('奥田咲', undefined, request))
+      .rejects.toThrow('没有找到姓名匹配的演员');
+  });
+
   it('uses the unique exact name instead of the first link on a results page', async () => {
     const fetchMock = jest.spyOn(global, 'fetch')
       .mockResolvedValueOnce(searchResponse(`

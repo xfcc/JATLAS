@@ -3,7 +3,6 @@ import type { DesktopRuntimeConfig } from '../core/configService';
 import type {
   DesktopActress,
   DesktopActressInput,
-  DesktopActressSearchResult,
   DesktopAssetLogChartRow,
   DesktopDashboardStats,
   DesktopTier,
@@ -11,6 +10,7 @@ import type {
 } from '../core/desktopDataService';
 import type { MinnanoActressProfile } from '../core/minnanoProfileService';
 import type { TaskState } from '../core/desktopTaskStore';
+import type { AssetActressMetric } from './assetActressMetrics';
 
 export const IPC_CHANNELS = {
   GET_BOOTSTRAP_STATE: 'desktop:get-bootstrap-state',
@@ -22,8 +22,6 @@ export const IPC_CHANNELS = {
   SAVE_RUNTIME_CONFIG: 'desktop:save-runtime-config',
   LIST_TIERS: 'desktop:list-tiers',
   LIST_ACTRESSES: 'desktop:list-actresses',
-  SEARCH_ACTRESSES: 'desktop:search-actresses',
-  GET_ACTRESS: 'desktop:get-actress',
   CREATE_ACTRESS: 'desktop:create-actress',
   UPDATE_ACTRESS: 'desktop:update-actress',
   DELETE_ACTRESS: 'desktop:delete-actress',
@@ -79,16 +77,8 @@ export type IpcInvokeMap = {
     result: DesktopTier[];
   };
   [IPC_CHANNELS.LIST_ACTRESSES]: {
-    args: [query?: string, tierId?: number];
+    args: [query?: string, tierId?: number, metric?: AssetActressMetric];
     result: DesktopActress[];
-  };
-  [IPC_CHANNELS.SEARCH_ACTRESSES]: {
-    args: [query: string];
-    result: DesktopActressSearchResult[];
-  };
-  [IPC_CHANNELS.GET_ACTRESS]: {
-    args: [id: number];
-    result: DesktopActress | null;
   };
   [IPC_CHANNELS.CREATE_ACTRESS]: {
     args: [DesktopActressInput];

@@ -1,5 +1,6 @@
 import type { DesktopAssetLogChartRow, DesktopDashboardStats } from '../../../core/desktopDataService';
-import { assetMetricCopy } from '../metricCopy';
+import type { AssetActressMetric } from '../../../shared/assetActressMetrics';
+import { assetActressMetricLabels, assetMetricCopy } from '../metricCopy';
 import { terminalProgressBar } from '../terminalDesign';
 import type { AssetCategoryCard } from '../workspaceNavigation';
 
@@ -8,29 +9,52 @@ type AssetsOverviewProps = {
   chart: DesktopAssetLogChartRow[];
   categories: AssetCategoryCard[];
   onOpenCategory: (tierId: number) => void;
+  onOpenMetric: (metric: AssetActressMetric) => void;
 };
 
-function MetricCard({ label, value, description }: { label: string; value: string | number; description?: string }) {
+function AssetSummaryMetric({ label, value, description }: {
+  label: string;
+  value: number;
+  description?: string;
+}) {
   return (
-    <div className="asset-metric-card">
-      <div className="asset-metric-label" title={description}>{label}</div>
-      <div className="asset-metric-value">{value}</div>
+    <div className="asset-summary-metric">
+      <dt title={description}>{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }
 
-export function AssetsOverview({ stats, chart, categories, onOpenCategory }: AssetsOverviewProps) {
+function ActressListMetric({ label, value, description, onOpen }: {
+  label: string;
+  value: number;
+  description?: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button type="button" className="asset-metric-card asset-metric-link" onClick={onOpen}>
+      <span className="asset-metric-label" title={description}>{label}</span>
+      <span className="asset-metric-value">{value}</span>
+      <span className="asset-metric-action">查看列表 <span aria-hidden="true">→</span></span>
+    </button>
+  );
+}
+
+export function AssetsOverview({ stats, chart, categories, onOpenCategory, onOpenMetric }: AssetsOverviewProps) {
   return (
     <div className="assets-overview">
       <h2>当前资产状态</h2>
-      <div className="asset-metric-grid">
-        <MetricCard label="演员总数" value={stats.m1.totalCount} />
-        <MetricCard label="现役 / 引退" value={`${stats.m1.activeCount} / ${stats.m1.retiredCount}`} />
-        <MetricCard label="影片总量" value={stats.m1.totalAssets} />
-        <MetricCard label={assetMetricCopy.actressOverLimitVideos.label} value={stats.m1.overloadedAssets} description={assetMetricCopy.actressOverLimitVideos.description} />
-        <MetricCard label="待绑定 Emby" value={stats.m2.pendingEmbyLink} />
-        <MetricCard label={assetMetricCopy.actressesOverLimit.label} value={stats.m2.pendingManagement} description={assetMetricCopy.actressesOverLimit.description} />
-        <MetricCard label={assetMetricCopy.activeNotUpdatedThirtyDays.label} value={stats.m2.pendingUpdate} description={assetMetricCopy.activeNotUpdatedThirtyDays.description} />
+      <dl className="asset-summary-grid">
+        <AssetSummaryMetric label="影片总数" value={stats.m1.totalAssets} />
+        <AssetSummaryMetric label={assetMetricCopy.actressOverLimitVideos.label} value={stats.m1.overloadedAssets} description={assetMetricCopy.actressOverLimitVideos.description} />
+        <AssetSummaryMetric label="待绑定 Emby" value={stats.m2.pendingEmbyLink} />
+      </dl>
+      <div className="asset-metric-grid" role="group" aria-label="演员列表">
+        <ActressListMetric label={assetActressMetricLabels.all} value={stats.m1.totalCount} onOpen={() => onOpenMetric('all')} />
+        <ActressListMetric label={assetActressMetricLabels.active} value={stats.m1.activeCount} onOpen={() => onOpenMetric('active')} />
+        <ActressListMetric label={assetActressMetricLabels.retired} value={stats.m1.retiredCount} onOpen={() => onOpenMetric('retired')} />
+        <ActressListMetric label={assetActressMetricLabels['over-limit']} value={stats.m2.pendingManagement} description={assetMetricCopy.actressesOverLimit.description} onOpen={() => onOpenMetric('over-limit')} />
+        <ActressListMetric label={assetActressMetricLabels.stale} value={stats.m2.pendingUpdate} description={assetMetricCopy.activeNotUpdatedThirtyDays.description} onOpen={() => onOpenMetric('stale')} />
       </div>
 
       <h2>分类</h2>
