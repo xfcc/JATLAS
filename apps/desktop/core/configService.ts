@@ -1,20 +1,34 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export type DesktopRuntimeConfig = {
   dbMode: 'sqlite';
   databaseUrl: string;
   embyServerUrl?: string;
   embyApiKey?: string;
+  themeMode?: DesktopThemeMode;
+  tierStoragePaths?: Record<string, string>;
+  /** Legacy global default path kept so old desktop-config.json files continue to load. */
   storageRootPath?: string;
 };
+
+export type DesktopThemeMode = 'dark' | 'light';
+
+export function normalizeDesktopThemeMode(value: unknown): DesktopThemeMode {
+  return value === 'light' ? 'light' : 'dark';
+}
 
 export function getDesktopConfigPath(userDataPath: string) {
   return path.join(userDataPath, 'desktop-config.json');
 }
 
-export async function loadDesktopRuntimeConfig(userDataPath: string): Promise<DesktopRuntimeConfig | null> {
-  const configPath = getDesktopConfigPath(userDataPath);
+export function getDesktopPreviousConfigPath(userDataPath: string) {
+  return path.join(userDataPath, 'desktop-config.previous.json');
+}
+
+async function loadConfigFile(configPath: string): Promise<DesktopRuntimeConfig | null> {
   try {
     const raw = await fs.readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as DesktopRuntimeConfig;
@@ -27,11 +41,52 @@ export async function loadDesktopRuntimeConfig(userDataPath: string): Promise<De
   }
 }
 
+async function writeConfigFile(configPath: string, config: DesktopRuntimeConfig) {
+  const tempPath = `${configPath}.${randomUUID()}.tmp`;
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  const content = JSON.stringify(config, null, 2);
+  try {
+    await fs.writeFile(tempPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tempPath, configPath);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EPERM' && code !== 'EBUSY')) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
+  } catch (error) {
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function loadDesktopRuntimeConfig(userDataPath: string): Promise<DesktopRuntimeConfig | null> {
+  return loadConfigFile(getDesktopConfigPath(userDataPath));
+}
+
 export async function saveDesktopRuntimeConfig(userDataPath: string, config: DesktopRuntimeConfig) {
   const configPath = getDesktopConfigPath(userDataPath);
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2), 'utf8');
+  await writeConfigFile(configPath, config);
   return configPath;
+}
+
+export async function loadDesktopPreviousRuntimeConfig(userDataPath: string) {
+  return loadConfigFile(getDesktopPreviousConfigPath(userDataPath));
+}
+
+export async function saveDesktopPreviousRuntimeConfig(userDataPath: string, config: DesktopRuntimeConfig) {
+  await writeConfigFile(getDesktopPreviousConfigPath(userDataPath), config);
+}
+
+export async function clearDesktopPreviousRuntimeConfig(userDataPath: string) {
+  await fs.rm(getDesktopPreviousConfigPath(userDataPath), { force: true });
+}
+
+export async function clearDesktopRuntimeConfig(userDataPath: string) {
+  await fs.rm(getDesktopConfigPath(userDataPath), { force: true });
 }
 
 export function applyDesktopRuntimeEnv(config: DesktopRuntimeConfig) {

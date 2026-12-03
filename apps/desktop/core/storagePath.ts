@@ -12,6 +12,22 @@ function stripQuotes(s: string): string {
   return t;
 }
 
+function decodePathSegments(url: URL): string[] {
+  try {
+    const segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    if (
+      segments.some((segment) =>
+        segment.includes('/') || segment.includes('\0') || (process.platform === 'win32' && segment.includes('\\')),
+      )
+    ) {
+      throw new Error('Unexpected path separator');
+    }
+    return segments;
+  } catch {
+    throw new Error('无效的网络共享路径格式');
+  }
+}
+
 export function resolveStoragePath(input: string): string {
   const trimmed = stripQuotes(input);
   if (!trimmed) {
@@ -26,14 +42,15 @@ export function resolveStoragePath(input: string): string {
       throw new Error('无效的 SMB 地址格式');
     }
     const host = u.hostname;
-    const segments = u.pathname.split('/').filter(Boolean);
+    const segments = decodePathSegments(u);
     if (!host || segments.length === 0) {
       throw new Error('SMB 地址缺少主机或共享名');
     }
     if (process.platform === 'win32') {
-      return path.win32.join('\\\\', host, ...segments);
+      const [share, ...rest] = segments;
+      return path.win32.join(`\\\\${host}\\${share}`, ...rest);
     }
-    return path.join('/Volumes', host, ...segments);
+    return path.posix.join('/Volumes', host, ...segments);
   }
 
   if (trimmed.startsWith('afp://')) {
@@ -43,12 +60,12 @@ export function resolveStoragePath(input: string): string {
     } catch {
       throw new Error('无效的 AFP 地址格式');
     }
-    const segments = u.pathname.split('/').filter(Boolean);
+    const segments = decodePathSegments(u);
     if (segments.length === 0) {
       throw new Error('AFP 地址缺少共享名与路径');
     }
     const [share, ...rest] = segments;
-    return path.join('/Volumes', share, ...rest);
+    return path.posix.join('/Volumes', share, ...rest);
   }
 
   if (process.platform === 'win32') {

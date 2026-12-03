@@ -1,0 +1,55 @@
+name: Desktop Windows release build
+
+on:
+  push:
+    branches: ['codex/desktop-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - run: npm run desktop:pack:win -- --publish never
+      - name: Launch the Windows portable package
+        shell: pwsh
+        run: |
+          $portable = @(Get-ChildItem release -File -Filter '*.exe')
+          if ($portable.Count -ne 1) { throw 'Expected exactly one Windows portable package.' }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $name = "JATLAS-$version-win-x64-portable.exe"
+          if ($portable[0].Name -ne $name) {
+            $portable = Rename-Item -LiteralPath $portable[0].FullName -NewName $name -PassThru
+          } else {
+            $portable = $portable[0]
+          }
+          $launcher = Start-Process -FilePath $portable.FullName -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(75)
+            do {
+              $window = Get-Process -Name 'JATLAS' -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'JATLAS' } |
+                Select-Object -First 1
+              if ($window) { break }
+              Start-Sleep -Milliseconds 500
+            } while ((Get-Date) -lt $deadline)
+            if (-not $window) { throw 'The packaged Electron window did not open.' }
+          } finally {
+            Get-Process -Name 'JATLAS' -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $launcher.HasExited) { $launcher.Kill() }
+          }
+          Get-FileHash $portable.FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jatlas-windows-portable
+          path: release/JATLAS-*-win-x64-portable.exe
+          if-no-files-found: error
