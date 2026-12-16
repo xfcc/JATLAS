@@ -1,3 +1,6 @@
+import { actressPageSize, pageOffset } from '../../shared/actressPage';
+import { sortActresses, tierSummary } from '../../shared/assetHealth';
+import { scopeDatabaseStorage } from '../../shared/databaseStorage';
 import type { DesktopActress, DesktopDashboardStats, DesktopTier } from '../../core/desktopDataService';
 import type { DesktopRuntimeConfig } from '../../core/configService';
 import { assetActressMetricFilters, type AssetActressMetric } from '../../shared/assetActressMetrics';
@@ -47,15 +50,25 @@ let runtimeConfig: DesktopRuntimeConfig = { dbMode: 'sqlite', databaseUrl: 'file
 window.desktopApi = {
   getBootstrapState: async () => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: '开发预览数据已就绪。' }),
   getDefaultDatabaseFile: async () => ({ filePath: '/tmp/jatlas-visual-audit.db', databaseUrl: runtimeConfig.databaseUrl }),
-  saveConfigAndInit: async (config) => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: `已切换至 ${config.databaseUrl}` }),
+  saveConfigAndInit: async (config) => {
+    runtimeConfig = scopeDatabaseStorage(runtimeConfig, config);
+    return { configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: `已切换至 ${config.databaseUrl}` };
+  },
   confirmDatabaseMigration: async () => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: '数据库已是当前版本。' }),
   cancelDatabaseMigration: async () => ({ configured: true, initialized: true, configPath: '/tmp/desktop-config.json', message: '已恢复原数据库。' }),
   getRuntimeConfig: async () => runtimeConfig,
-  saveRuntimeConfig: async (config) => { runtimeConfig = { ...runtimeConfig, ...config }; return runtimeConfig; },
+  saveRuntimeConfig: async (config) => { runtimeConfig = scopeDatabaseStorage(runtimeConfig, config); return runtimeConfig; },
   listTiers: async () => tiers,
-  listActresses: async (query, tierId, metric) => (metric ? metricActresses(metric) : actresses).filter((row) =>
-    (tierId === undefined || row.tierId === tierId) && (!query?.trim() || row.name.includes(query.trim())),
-  ),
+  listActressPage: async ({ source, query, sortKey, direction, page }) => {
+    const rows = typeof source === 'number' ? actresses.filter(row => row.tierId === source) : metricActresses(source);
+    const term = query.trim().toLowerCase();
+    const matches = (value: string) => value.toLowerCase().includes(term);
+    const sorted = sortActresses(rows.filter(row => matches(row.name) ||
+      (source === 'all' && (matches(row.roman) || row.aliases.some(matches)))), sortKey, direction);
+    const start = pageOffset(page, sorted.length);
+    return { rows: sorted.slice(start, start + actressPageSize), total: rows.length, matched: sorted.length,
+      snapshot: 0, summary: tierSummary(rows, tiers.find(tier => tier.id === source)?.video_limit ?? null) };
+  },
   createActress: async () => actresses[0], updateActress: async () => actresses[0], deleteActress: async () => ({ success: true }),
   fetchMinnanoProfile: async (name) => ({ matchedName: name, avatarUrl: '', roman: '', aliases: [], birthday: '', cup: '', bust: '', waist: '', hip: '', career_from: '', career_to: '', tags: [], sourceUrl: '' }),
   selectAvatarFile: async () => ({ canceled: true }),
@@ -66,10 +79,10 @@ window.desktopApi = {
   }),
   getAssetLogChart: async () => [
     { name: '2026-03', '收录扩张': 8, '资产入库': 10, '资产出库': 2 },
-    { name: '2026-04', '收录扩张': -3, '资产入库': 2, '资产出库': 5 },
+    { name: '2026-04', '收录扩张': 3, '资产入库': 2, '资产出库': 5 },
     { name: '2026-05', '收录扩张': 12, '资产入库': 12, '资产出库': 0 },
     { name: '2026-06', '收录扩张': 4, '资产入库': 7, '资产出库': 3 },
-    { name: '2026-07', '收录扩张': -1, '资产入库': 3, '资产出库': 4 },
+    { name: '2026-07', '收录扩张': 1, '资产入库': 3, '资产出库': 4 },
     { name: '2026-08', '收录扩张': 6, '资产入库': 6, '资产出库': 0 },
   ],
   startSyncEmbyIds: async () => ({ taskId: 'mock-task' }), startSyncMovieCounts: async () => ({ taskId: 'mock-task' }), startTierVideoSync: async () => ({ taskId: 'mock-task' }), startStorageImport: async () => ({ taskId: 'mock-task' }),

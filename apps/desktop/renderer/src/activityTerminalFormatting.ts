@@ -48,9 +48,13 @@ function formatDelta(delta: number | null | undefined) {
   return delta > 0 ? `+${delta}` : String(delta);
 }
 
+const logTime = new Intl.DateTimeFormat('zh-CN', {
+  hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
 function formatActivityTime(value?: string) {
-  if (!value) return new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  return new Date(value).toLocaleTimeString('zh-CN', { hour12: false });
+  const time = value ? Date.parse(value) : Date.now();
+  return Number.isFinite(time) ? logTime.format(time) : '--:--:--';
 }
 
 function formatTerminalEventLine(event: TaskActivityEvent): ActivityTerminalLine {

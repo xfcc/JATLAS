@@ -36,6 +36,15 @@ describe('desktop Emby ID sync task', () => {
     jest.clearAllMocks();
   });
 
+  it('reads selection in bounded batches and keeps the original order of missing IDs', async () => {
+    const ids = Array.from({ length: 401 }, (_, index) => 401 - index);
+    prismaMock.actress.findMany.mockResolvedValue([]);
+    const state = await waitForTerminalTask(startDesktopSyncEmbyIdsTask(ids).taskId);
+    expect(prismaMock.actress.findMany).toHaveBeenCalledTimes(3);
+    expect(state.events?.map((event) => event.actressId)).toEqual(ids);
+    expect(state.summary).toMatchObject({ total: 401, error: 401 });
+  });
+
   it('summarizes existing IDs and only emits important Emby ID sync events', async () => {
     const now = new Date();
     const tier = {
@@ -47,8 +56,8 @@ describe('desktop Emby ID sync task', () => {
       created_at: now,
       updated_at: now,
     };
-    prismaMock.actress.findUnique
-      .mockResolvedValueOnce({
+    prismaMock.actress.findMany.mockResolvedValue([
+      {
         id: 1,
         name: 'Mikami Yua',
         tierId: 1,
@@ -57,8 +66,8 @@ describe('desktop Emby ID sync task', () => {
         emby_id: '[]',
         created_at: now,
         updated_at: now,
-      } as never)
-      .mockResolvedValueOnce({
+      },
+      {
         id: 2,
         name: 'Existing Name',
         tierId: 1,
@@ -67,8 +76,8 @@ describe('desktop Emby ID sync task', () => {
         emby_id: '["already"]',
         created_at: now,
         updated_at: now,
-      } as never)
-      .mockResolvedValueOnce({
+      },
+      {
         id: 3,
         name: 'Example A',
         tierId: 1,
@@ -77,8 +86,8 @@ describe('desktop Emby ID sync task', () => {
         emby_id: '[]',
         created_at: now,
         updated_at: now,
-      } as never)
-      .mockResolvedValueOnce({
+      },
+      {
         id: 4,
         name: 'Another Name',
         tierId: 1,
@@ -87,7 +96,8 @@ describe('desktop Emby ID sync task', () => {
         emby_id: '[]',
         created_at: now,
         updated_at: now,
-      } as never);
+      },
+    ] as never);
     fetchEmbyIdsByNameMock
       .mockResolvedValueOnce(['12345', '67890'])
       .mockResolvedValueOnce([])
@@ -99,7 +109,7 @@ describe('desktop Emby ID sync task', () => {
 
     expect(state.kind).toBe('emby-id-sync');
     expect(state.title).toBe('批量补全 Emby ID');
-    expect(state.scope).toBe('S 分级');
+    expect(state.scope).toBe('S 分类');
     expect(state.progress).toBe(4);
     expect(state.total).toBe(4);
     expect(state.summary).toMatchObject({
@@ -116,7 +126,7 @@ describe('desktop Emby ID sync task', () => {
         action: '新增绑定',
         result: 'updated',
         subjectId: 1,
-        detail: '2 个 ID：12345, 67890',
+        detail: '已绑定 2 个 ID',
       }),
       expect.objectContaining({
         index: 3,

@@ -1,3 +1,5 @@
+import { actressOrder, actressSortValue, tierStaleCutoff } from '../shared/assetHealth';
+import { actressPageSize, pageOffset, type ActressPage, type ActressPageRequest } from '../shared/actressPage';
 import { Prisma } from '@prisma/client';
 import { actressStatusFromCareerTo } from '../shared/actressProfileRules';
 import { assetActressMetricFilters, type AssetActressMetric } from '../shared/assetActressMetrics';
@@ -127,7 +129,7 @@ export async function getDesktopTiers() {
 export async function createDesktopTier(input: DesktopTierInput) {
   const name = input.name.trim();
   if (!name) {
-    throw new Error('Tier name is required');
+    throw new Error('请填写分类名称。');
   }
   const created = await prisma.tier.create({
     data: {
@@ -152,7 +154,7 @@ export async function updateDesktopTier(id: number, input: Partial<DesktopTierIn
   if (input.name !== undefined) {
     const name = input.name.trim();
     if (!name) {
-      throw new Error('Tier name is required');
+      throw new Error('请填写分类名称。');
     }
     data.name = name;
   }
@@ -185,51 +187,69 @@ export async function deleteDesktopTier(id: number) {
     await prisma.tier.delete({ where: { id } });
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') {
-      throw new Error('Cannot delete tier: reassign or remove actresses first.');
+      throw new Error('请先移走或删除分类下的演员。');
     }
     throw e;
   }
 }
 
-export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats> {
-  const actresses = await prisma.actress.findMany({
-    select: {
-      video_count: true,
-      career_to: true,
-      emby_id: true,
-      asset_updated_at: true,
-      tier: {
-        select: {
-          id: true,
-          video_limit: true,
-          name: true,
-        },
-      },
-    },
-  });
+type MetricRow = {
+  id: number; video_count: number; video_limit: number | null; career_to: string; asset_updated_at: Date;
+};
 
-  const metricFilters = assetActressMetricFilters();
-  const totalCount = actresses.length;
-  const activeCount = actresses.filter(metricFilters.active).length;
-  const retiredCount = totalCount - activeCount;
-  const totalAssets = actresses.reduce((sum, a) => sum + a.video_count, 0);
-
-  const overLimitActresses = actresses.filter(metricFilters['over-limit']);
-  const overloadedAssets = overLimitActresses
-    .reduce((sum, a) => sum + (a.video_count - (a.tier.video_limit ?? 0)), 0);
-
-  const pendingEmbyLink = actresses.filter((a) => normalizeEmbyIdList(a.emby_id).length === 0).length;
-  const pendingManagement = overLimitActresses.length;
-  const pendingUpdate = actresses.filter(metricFilters.stale).length;
-
-  const tierDistribution = new Map<number, { name: string; count: number; total_video_count: number }>();
-  for (const actress of actresses) {
-    const { id, name } = actress.tier;
-    const summary = tierDistribution.get(id) ?? { name, count: 0, total_video_count: 0 };
-    summary.count++;
-    summary.total_video_count += actress.video_count;
-    tierDistribution.set(id, summary);
+// Call inside one read transaction so inserts and deletes cannot skew consecutive batches.
+async function* metricBatches<T extends MetricRow>(db: Prisma.TransactionClient, fields: Prisma.Sql, tierId?: number) {
+  const batch = 1000;
+  let after: number | undefined;
+  for (;;) {
+    const rows: T[] = await db.$queryRaw`
+      SELECT a.id, a.video_count, a.asset_updated_at, a.career_to, t.video_limit ${fields}
+      FROM Actress a LEFT JOIN Tier t ON t.id = a.tierId
+      WHERE 1=1
+        ${tierId === undefined ? Prisma.empty : Prisma.sql`AND a.tierId = ${tierId}`}
+        ${after === undefined ? Prisma.empty : Prisma.sql`AND a.id > ${after}`}
+      ORDER BY a.id LIMIT ${batch}
+    `;
+    if (rows.length) yield rows;
+    if (rows.length < batch) return;
+    after = rows[rows.length - 1].id;
   }
+}
+
+export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats> {
+  type DashboardRow = MetricRow & { tierId: number; name: string | null; emby_id: string };
+  const metricFilters = assetActressMetricFilters();
+  let totalCount = 0;
+  let activeCount = 0, totalAssets = 0, overloadedAssets = 0;
+  let pendingEmbyLink = 0, pendingManagement = 0, pendingUpdate = 0;
+  const tierDistribution = new Map<number, { name: string; count: number; total_video_count: number }>();
+  await prisma.$transaction(async db => {
+    const fields = Prisma.sql`, a.tierId, t.name, a.emby_id`;
+    for await (const actresses of metricBatches<DashboardRow>(db, fields)) {
+      totalCount += actresses.length;
+      for (const actress of actresses) {
+        const { tierId: id, name, video_limit } = actress;
+        if (name === null) throw new Error(`演员所属分类 #${id} 不存在，请检查数据库。`);
+        const metricRow = { ...actress, tier: actress };
+        totalAssets += actress.video_count;
+        if (metricFilters.active(metricRow)) activeCount++;
+        if (metricFilters.stale(metricRow)) pendingUpdate++;
+        if (metricFilters['over-limit'](metricRow)) {
+          pendingManagement++;
+          overloadedAssets += actress.video_count - (video_limit ?? 0);
+        }
+        if (normalizeEmbyIdList(actress.emby_id).length === 0) pendingEmbyLink++;
+        let summary = tierDistribution.get(id);
+        if (!summary) {
+          summary = { name, count: 0, total_video_count: 0 };
+          tierDistribution.set(id, summary);
+        }
+        summary.count++;
+        summary.total_video_count += actress.video_count;
+      }
+    }
+  }, { timeout: 30000 });
+  const retiredCount = totalCount - activeCount;
 
   const m3 = Array.from(tierDistribution, ([id, data]) => ({
     ...data,
@@ -256,46 +276,42 @@ export async function getDesktopDashboardStats(): Promise<DesktopDashboardStats>
 
 export async function getDesktopAssetLogChart(): Promise<DesktopAssetLogChartRow[]> {
   const now = new Date();
-  const firstMonth = new Date(now.getFullYear(), now.getMonth() - 5, 1);
-  const logs = await prisma.assetLog.findMany({
-    // SQLite stores some legacy timestamps as text. The buckets below enforce the upper bound.
-    where: { created_at: { gte: firstMonth }, action_type: { in: ['CREATE', 'UPDATE'] } },
-    select: { created_at: true, action_type: true, video_delta: true },
-  });
-
-  const monthKey = (date: Date) => date.getFullYear() * 12 + date.getMonth();
-  const monthMap = new Map<number, DesktopAssetLogChartRow>();
-  for (let i = 5; i >= 0; i--) {
-    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    monthMap.set(monthKey(month), {
-      name: String(month.getMonth() + 1),
-      '资产入库': 0,
-      '资产出库': 0,
-      '收录扩张': 0,
-    });
+  // Use JS local calendar boundaries, including DST, for both Prisma milliseconds and legacy UTC text.
+  const months = Array.from({ length: 7 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 5 + i, 1));
+  const buckets = months.slice(1).map((end, i) => Prisma.sql`WHEN ms < ${end.getTime()} THEN ${i}`);
+  const rows = await prisma.$queryRaw<Array<{ bucket: bigint; added: bigint; removed: bigint; created: bigint }>>`
+    WITH logs AS (
+      SELECT action_type, video_delta,
+        CASE WHEN typeof(created_at) = 'text' THEN unixepoch(created_at) * 1000 ELSE created_at END AS ms
+      FROM AssetLog WHERE action_type IN ('CREATE', 'UPDATE')
+    )
+    SELECT CASE ${Prisma.join(buckets, ' ')} END AS bucket,
+      SUM(CASE WHEN action_type = 'UPDATE' AND video_delta > 0 THEN video_delta ELSE 0 END) AS added,
+      SUM(CASE WHEN action_type = 'UPDATE' AND video_delta < 0 THEN -video_delta ELSE 0 END) AS removed,
+      SUM(action_type = 'CREATE') AS created
+    FROM logs WHERE ms >= ${months[0].getTime()} AND ms < ${months[6].getTime()}
+    GROUP BY bucket
+  `;
+  const chart = months.slice(0, 6).map((month) => ({
+    name: String(month.getMonth() + 1), '资产入库': 0, '资产出库': 0, '收录扩张': 0,
+  }));
+  for (const row of rows) {
+    const entry = chart[Number(row.bucket)];
+    entry['资产入库'] = Number(row.added);
+    entry['资产出库'] = Number(row.removed);
+    entry['收录扩张'] = Number(row.created);
   }
-
-  for (const log of logs) {
-    const entry = monthMap.get(monthKey(log.created_at));
-    if (!entry) continue;
-
-    if (log.action_type === 'CREATE') {
-      entry['收录扩张'] += 1;
-    } else if (log.action_type === 'UPDATE') {
-      if (log.video_delta > 0) {
-        entry['资产入库'] += log.video_delta;
-      } else {
-        entry['资产出库'] += Math.abs(log.video_delta);
-      }
-    }
-  }
-
-  return [...monthMap.values()];
+  return chart;
 }
 
-const actressWithTier = { tier: { select: { name: true, video_limit: true } } } satisfies Prisma.ActressInclude;
+const actressFields = {
+  id: true, name: true, tierId: true, video_count: true, emby_id: true, roman: true, aliases: true,
+  birthday: true, cup: true, bust: true, waist: true, hip: true, career_from: true, career_to: true,
+  minnano_url: true, avatar_path: true, tags: true, asset_updated_at: true,
+  tier: { select: { name: true, video_limit: true } },
+} satisfies Prisma.ActressSelect;
 
-function toDesktopActress(row: Prisma.ActressGetPayload<{ include: typeof actressWithTier }>): DesktopActress {
+function toDesktopActress(row: Prisma.ActressGetPayload<{ select: typeof actressFields }>): DesktopActress {
   return {
     id: row.id,
     name: row.name,
@@ -320,41 +336,114 @@ function toDesktopActress(row: Prisma.ActressGetPayload<{ include: typeof actres
   };
 }
 
-export async function getDesktopActresses(query?: string, tierId?: number, metric?: AssetActressMetric) {
-  const name = query?.trim();
-  const rows = await prisma.actress.findMany({
-    where: { tierId, ...(name ? { name: { contains: name } } : {}) },
-    include: actressWithTier,
-    orderBy: { id: 'asc' },
-  });
-  const matchingRows = metric === undefined ? rows : rows.filter(assetActressMetricFilters()[metric]);
-  return matchingRows.map(toDesktopActress);
+// Preserve Intl ordering and profile date rules without loading full profiles for sorting.
+async function buildPageIndex(db: Prisma.TransactionClient, request: ActressPageRequest) {
+  const { source, sortKey, direction } = request;
+  const term = request.query.trim().toLowerCase();
+  const searchAliases = source === 'all' && term !== '';
+  const matches = (value: string) => value.toLowerCase().includes(term);
+  const filter = typeof source === 'number' ? undefined : assetActressMetricFilters()[source];
+  const now = new Date();
+  const cutoff = tierStaleCutoff(now);
+  const summary = { videos: 0, overLimit: 0, stale: 0 };
+  const keys: { id: number; name: string; value: number }[] = [];
+  let total = 0;
+  type IndexRow = MetricRow & {
+    name: string; career_from?: string; birthday?: string; cup?: string; roman?: string; aliases?: string;
+  };
+  const fields = Prisma.sql`, a.name
+    ${searchAliases ? Prisma.sql`, a.roman, a.aliases` : Prisma.empty}
+    ${sortKey === 'age' ? Prisma.sql`, a.birthday` : Prisma.empty}
+    ${sortKey === 'career_duration' ? Prisma.sql`, a.career_from` : Prisma.empty}
+    ${sortKey === 'cup' ? Prisma.sql`, a.cup` : Prisma.empty}
+  `;
+  for await (const rows of metricBatches<IndexRow>(db, fields, typeof source === 'number' ? source : undefined)) {
+    for (const row of rows) {
+      if (filter && !filter({ ...row, tier: row })) continue;
+      total++;
+      summary.videos += row.video_count;
+      if (row.video_limit !== null && row.video_count > row.video_limit) summary.overLimit++;
+      if (row.asset_updated_at.getTime() < cutoff) summary.stale++;
+      if (term && !matches(row.name) && !(searchAliases &&
+          (matches(row.roman ?? '') || normalizeStringList(row.aliases ?? '').some(matches)))) continue;
+      const value = actressSortValue(row, sortKey, now);
+      keys.push({ id: row.id, name: row.name, value });
+    }
+  }
+  return { total, summary, ids: keys.sort(actressOrder(direction)).map(entry => entry.id) };
+}
+
+// Only explicit page navigation reuses the ordered IDs. A refresh always builds a new snapshot.
+let lastIndex: (Awaited<ReturnType<typeof buildPageIndex>> & { key: string; snapshot: number }) | undefined;
+let snapshotSequence = 0;
+export async function getDesktopActressPage(request: ActressPageRequest): Promise<ActressPage> {
+  const { source, query, sortKey, direction, page, snapshot } = request;
+  const key = JSON.stringify([process.env.DATABASE_URL, source, query, sortKey, direction]);
+  return prisma.$transaction(async db => {
+    const cached = lastIndex?.key === key && lastIndex.snapshot === snapshot ? lastIndex : undefined;
+    const index = cached ?? { ...await buildPageIndex(db, request), key, snapshot: ++snapshotSequence };
+    const { ids, total, summary } = index;
+    const start = pageOffset(page, ids.length);
+    const pageIds = ids.slice(start, start + actressPageSize);
+    const rows = await db.actress.findMany({ where: { id: { in: pageIds } }, select: actressFields });
+    const positions = new Map(pageIds.map((id, i) => [id, i]));
+    rows.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
+    lastIndex = index;
+    return { rows: rows.map(toDesktopActress), total, matched: ids.length, summary, snapshot: index.snapshot };
+  }, { timeout: 30000 });
+}
+
+export async function getDesktopActressIds(source: number | AssetActressMetric) {
+  const orderBy = { id: 'asc' } as const;
+  if (typeof source === 'number' || source === 'all') {
+    const rows = await prisma.actress.findMany({
+      where: typeof source === 'number' ? { tierId: source } : {}, select: { id: true }, orderBy,
+    });
+    return rows.map((row) => row.id);
+  }
+  const filter = assetActressMetricFilters()[source];
+  return prisma.$transaction(async db => {
+    const ids: number[] = [];
+    for await (const rows of metricBatches<MetricRow>(db, Prisma.empty)) {
+      for (const row of rows) if (filter({ ...row, tier: row })) ids.push(row.id);
+    }
+    return ids;
+  }, { timeout: 30000 });
+}
+
+function actressData(input: DesktopActressInput) {
+  if (!input.name.trim()) throw new Error('请填写演员名称。');
+  if (!Number.isInteger(input.video_count) || input.video_count < 0 || input.video_count > 2147483647) {
+    throw new Error('影片数量必须是有效的非负整数。');
+  }
+  const careerTo = input.career_to?.trim() ?? '';
+  return {
+    name: input.name.trim(),
+    tierId: input.tierId,
+    video_count: input.video_count,
+    status: actressStatusFromCareerTo(careerTo),
+    emby_id: toEmbyIdJson(input.embyIds),
+    roman: input.roman?.trim() ?? '',
+    aliases: serializeStringList(input.aliases),
+    birthday: input.birthday?.trim() ?? '',
+    cup: input.cup?.trim() ?? '',
+    bust: input.bust?.trim() ?? '',
+    waist: input.waist?.trim() ?? '',
+    hip: input.hip?.trim() ?? '',
+    career_from: input.career_from?.trim() ?? '',
+    career_to: careerTo,
+    minnano_url: input.minnano_url?.trim() ?? '',
+    avatar_path: input.avatar_path?.trim() ?? '',
+    tags: serializeStringList(input.tags),
+  };
 }
 
 export async function createDesktopActress(input: DesktopActressInput) {
-  const careerTo = input.career_to?.trim() ?? '';
+  const data = actressData(input);
   const created = await prisma.$transaction(async (tx) => {
     const row = await tx.actress.create({
-      data: {
-        name: input.name.trim(),
-        tierId: input.tierId,
-        video_count: input.video_count,
-        status: actressStatusFromCareerTo(careerTo),
-        emby_id: toEmbyIdJson(input.embyIds),
-        roman: input.roman?.trim() ?? '',
-        aliases: serializeStringList(input.aliases),
-        birthday: input.birthday?.trim() ?? '',
-        cup: input.cup?.trim() ?? '',
-        bust: input.bust?.trim() ?? '',
-        waist: input.waist?.trim() ?? '',
-        hip: input.hip?.trim() ?? '',
-        career_from: input.career_from?.trim() ?? '',
-        career_to: careerTo,
-        minnano_url: input.minnano_url?.trim() ?? '',
-        avatar_path: input.avatar_path?.trim() ?? '',
-        tags: serializeStringList(input.tags),
-      },
-      include: { tier: true },
+      data,
+      select: actressFields,
     });
     await tx.assetLog.create({
       data: {
@@ -369,38 +458,28 @@ export async function createDesktopActress(input: DesktopActressInput) {
   return toDesktopActress(created);
 }
 
-export async function updateDesktopActress(id: number, input: DesktopActressInput) {
-  const careerTo = input.career_to?.trim() ?? '';
+export type ActressSyncBaseline = Pick<DesktopActress, 'video_count' | 'embyIds'>;
+
+export async function updateDesktopActress(id: number, input: DesktopActressInput, baseline: ActressSyncBaseline) {
+  const data = actressData(input);
   const updated = await prisma.$transaction(async (tx) => {
-    const before = await tx.actress.findUnique({ where: { id } });
+    const before = await tx.actress.findUnique({ where: { id }, select: { video_count: true, emby_id: true } });
     if (!before) {
-      throw new Error('Actress not found');
+      throw new Error('演员不存在。');
     }
 
+    if (before.video_count !== baseline.video_count ||
+      JSON.stringify(normalizeEmbyIdList(before.emby_id)) !== JSON.stringify(baseline.embyIds)) {
+      throw new Error('影片数量或 Emby ID 已发生变化，请返回列表重新打开演员资料后再保存。');
+    }
     const videoCountIncreased = input.video_count > before.video_count;
     const row = await tx.actress.update({
       where: { id },
       data: {
-        name: input.name.trim(),
-        tierId: input.tierId,
-        video_count: input.video_count,
-        status: actressStatusFromCareerTo(careerTo),
-        emby_id: toEmbyIdJson(input.embyIds),
-        roman: input.roman?.trim() ?? '',
-        aliases: serializeStringList(input.aliases),
-        birthday: input.birthday?.trim() ?? '',
-        cup: input.cup?.trim() ?? '',
-        bust: input.bust?.trim() ?? '',
-        waist: input.waist?.trim() ?? '',
-        hip: input.hip?.trim() ?? '',
-        career_from: input.career_from?.trim() ?? '',
-        career_to: careerTo,
-        minnano_url: input.minnano_url?.trim() ?? '',
-        avatar_path: input.avatar_path?.trim() ?? '',
-        tags: serializeStringList(input.tags),
+        ...data,
         ...(videoCountIncreased ? { asset_updated_at: new Date() } : {}),
       },
-      include: { tier: true },
+      select: actressFields,
     });
 
     const delta = row.video_count - before.video_count;
@@ -409,7 +488,7 @@ export async function updateDesktopActress(id: number, input: DesktopActressInpu
         data: {
           actress_id: id,
           actress_name: row.name,
-          action_type: 'UPDATE',
+          action_type: 'MANUAL_UPDATE',
           video_delta: delta,
         },
       });
@@ -423,7 +502,7 @@ export async function updateDesktopActress(id: number, input: DesktopActressInpu
 export async function scanDesktopTierStorage(tierId: number, rawPath: string) {
   const tier = await prisma.tier.findUnique({ where: { id: tierId }, select: { id: true } });
   if (!tier) {
-    throw new Error('Tier not found');
+    throw new Error('分类不存在。');
   }
   const resolvedPath = resolveStoragePath(rawPath);
   const folders = await listChildDirectoryNames(resolvedPath);
@@ -432,15 +511,15 @@ export async function scanDesktopTierStorage(tierId: number, rawPath: string) {
 
 export async function deleteDesktopActress(id: number) {
   await prisma.$transaction(async (tx) => {
-    const found = await tx.actress.findUnique({ where: { id } });
+    const found = await tx.actress.findUnique({ where: { id }, select: { name: true, video_count: true } });
     if (!found) {
-      throw new Error('Actress not found');
+      throw new Error('演员不存在。');
     }
 
     await tx.actress.delete({ where: { id } });
     await tx.assetLog.create({
       data: {
-        actress_id: found.id,
+        actress_id: id,
         actress_name: found.name,
         action_type: 'DELETE',
         video_delta: -found.video_count,

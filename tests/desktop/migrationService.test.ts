@@ -60,6 +60,24 @@ describe('database migration service', () => {
     }
   });
 
+  it('does not silently recreate a missing configured database', async () => {
+    const config = { dbMode: 'sqlite' as const, databaseUrl: databaseUrl('missing.db') };
+    await expect(getDatabaseMigrationStatus(config)).rejects.toThrow('找不到原数据库');
+    expect((await getDatabaseMigrationStatus(config, true)).required).toBe(false);
+    expect(await fs.readdir(tempDir)).toEqual([]);
+  });
+
+  it('rejects unrelated SQLite files before offering migration', async () => {
+    const url = databaseUrl();
+    const client = new PrismaClient({ datasources: { db: { url } } });
+    try {
+      await client.$executeRaw`CREATE TABLE unrelated (id INTEGER PRIMARY KEY)`;
+      await expect(getDatabaseMigrationStatus({ dbMode: 'sqlite', databaseUrl: url })).rejects.toThrow('未找到 JATLAS');
+    } finally {
+      await client.$disconnect();
+    }
+  });
+
   it('requires confirmation for a non-empty legacy database without schema metadata', async () => {
     const url = databaseUrl();
     await createLegacyDatabase(url);

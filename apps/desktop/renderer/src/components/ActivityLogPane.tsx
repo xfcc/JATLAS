@@ -1,4 +1,4 @@
-import type { MutableRefObject } from 'react';
+import { memo, useState, type MutableRefObject } from 'react';
 import type { ActivityTerminalLine } from '../activityTerminalFormatting';
 
 type ActivityLogPaneProps = {
@@ -15,6 +15,27 @@ type ActivityLogPaneProps = {
   onRetry?: () => void;
   onClose: () => void;
 };
+
+// Keep all archived events available without mounting an unbounded DOM during a batch.
+const TerminalOutput = memo(function TerminalOutput({ lines, lastLineRef }: Pick<ActivityLogPaneProps, 'lines' | 'lastLineRef'>) {
+  const [limit, setLimit] = useState(500);
+  const hidden = Math.max(0, lines.length - limit);
+  return (
+    <div className="activity-terminal-output" aria-label="终端日志输出">
+      {hidden > 0 ? (
+        <button type="button" onClick={() => setLimit((count) => count + 500)}>
+          查看更早的日志（还有 {hidden} 行）
+        </button>
+      ) : null}
+      {lines.slice(hidden).map((line, index) => (
+        <div className={`activity-terminal-line is-${line.kind}${line.tone ? ` tone-${line.tone}` : ''}`}
+          key={line.id} ref={hidden + index === lines.length - 1 ? lastLineRef : undefined}>
+          {line.text}
+        </div>
+      ))}
+    </div>
+  );
+});
 
 export function ActivityLogPane(props: ActivityLogPaneProps) {
   return (
@@ -34,9 +55,7 @@ export function ActivityLogPane(props: ActivityLogPaneProps) {
       {props.open ? (
         <div className="activity-panel-body activity-log-body" ref={props.bodyRef}>
           {!props.hasActivities ? <div className="activity-empty">暂无操作日志。</div> : (
-            <div className="activity-terminal-output" aria-label="终端日志输出">
-              {props.lines.map((line, index) => <div className={`activity-terminal-line is-${line.kind}${line.tone ? ` tone-${line.tone}` : ''}`} key={line.id} ref={index === props.lines.length - 1 ? props.lastLineRef : undefined}>{line.text}</div>)}
-            </div>
+            <TerminalOutput lines={props.lines} lastLineRef={props.lastLineRef} />
           )}
         </div>
       ) : null}

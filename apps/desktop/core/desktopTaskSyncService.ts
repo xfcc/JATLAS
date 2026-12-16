@@ -1,4 +1,3 @@
-import type { Actress } from '@prisma/client';
 import { fetchActressCountFromEmby, fetchEmbyIdsByName } from './embyApi';
 import { normalizeEmbyIdList, toEmbyIdJson } from './embyIdJsonDesktop';
 import { prisma } from './prismaClient';
@@ -13,7 +12,25 @@ import {
   type TierSyncSummary,
 } from './desktopTaskStore';
 
-async function updateSyncedVideoCount(actress: Actress, newCount: number) {
+const syncFields = { id: true, name: true, video_count: true, emby_id: true } as const;
+type SyncRow = { id: number; name: string; video_count: number; emby_id: string };
+
+// Read only the current batch. Preserve selection order and report missing IDs individually.
+async function* selectedRows<T extends SyncRow>(
+  ids: number[], load: (batch: number[]) => Promise<T[]>, taskId: string,
+) {
+  for (let start = 0; start < ids.length; start += 200) {
+    if (isDesktopTaskCancelRequested(taskId)) return;
+    const batch = ids.slice(start, start + 200);
+    const rows = new Map((await load(batch)).map((row) => [row.id, row]));
+    for (const id of batch) {
+      if (isDesktopTaskCancelRequested(taskId)) return;
+      yield { id, row: rows.get(id) };
+    }
+  }
+}
+
+async function updateSyncedVideoCount(actress: SyncRow, newCount: number) {
   const videoDelta = newCount - actress.video_count;
   if (videoDelta === 0) return videoDelta;
 
@@ -75,10 +92,7 @@ function buildTierSummary(events: TierSyncLogEvent[]): TierSyncSummary {
   };
 }
 
-export function startDesktopSyncEmbyIdsTask(
-  actressIds: Array<string | number>,
-  opts?: { onCompleted?: () => void },
-) {
+export function startDesktopSyncEmbyIdsTask(actressIds: number[]) {
   const taskId = createDesktopTaskId();
   const startedAt = new Date().toISOString();
   const title = '批量补全 Emby ID';
@@ -112,7 +126,7 @@ export function startDesktopSyncEmbyIdsTask(
       currentItem: last?.name,
       events,
       lastProcessedItem: last,
-      summary: { ...summary },
+      summary: { ...summary, total: done },
     });
   };
 
@@ -120,11 +134,11 @@ export function startDesktopSyncEmbyIdsTask(
     if (!actress.tier) return;
     if (scopeTierId === null) {
       scopeTierId = actress.tierId;
-      scope = `${actress.tier.name} 分级`;
+      scope = `${actress.tier.name} 分类`;
       return;
     }
     if (scopeTierId !== actress.tierId) {
-      scope = '多分级';
+      scope = '多分类';
     }
   };
 
@@ -153,19 +167,19 @@ export function startDesktopSyncEmbyIdsTask(
   flush(0);
 
   void runDesktopTask(taskId, async () => {
-    for (let i = 0; i < actressIds.length; i++) {
-      if (isDesktopTaskCancelRequested(taskId)) {
-        flush(i, undefined, 'completed:cancelled', new Date().toISOString());
-        return;
-      }
-      const actressId = parseInt(String(actressIds[i]), 10);
+    const rows = selectedRows(actressIds, (batch) => prisma.actress.findMany({
+      where: { id: { in: batch } },
+      select: { ...syncFields, tierId: true, tier: { select: { name: true } } },
+    }), taskId);
+    let done = 0;
+    for await (const { id: actressId, row: actress } of rows) {
+      done++;
       let subjectName = `ID: ${actressId}`;
       try {
-        const actress = await prisma.actress.findUnique({ where: { id: actressId }, include: { tier: true } });
         if (!actress) {
           summary.error++;
-          pushEvent(i + 1, actressId, subjectName, '同步失败', 'error', '演员不存在');
-          flush(i + 1, { name: subjectName, result: 'error', detail: '演员不存在' });
+          pushEvent(done, actressId, subjectName, '同步失败', 'error', '演员不存在');
+          flush(done, { name: subjectName, result: 'error', detail: '演员不存在' });
           continue;
         }
         subjectName = actress.name;
@@ -174,15 +188,15 @@ export function startDesktopSyncEmbyIdsTask(
         const actressEmbyIds = normalizeEmbyIdList(actress.emby_id);
         if (actressEmbyIds.length > 0) {
           summary.existingEmbyId++;
-          flush(i + 1, { name: actress.name, result: 'skipped', detail: '已存在 Emby ID，已跳过' });
+          flush(done, { name: actress.name, result: 'skipped', detail: '已存在 Emby ID，已跳过' });
           continue;
         }
 
         const ids = await fetchEmbyIdsByName(actress.name);
         if (ids.length === 0) {
           summary.notFound++;
-          pushEvent(i + 1, actress.id, actress.name, 'Emby 未找到', 'skipped', '按演员名未找到匹配');
-          flush(i + 1, { name: actress.name, result: 'skipped', detail: '按演员名未找到匹配' });
+          pushEvent(done, actress.id, actress.name, 'Emby 未找到', 'skipped', '按演员名未找到匹配');
+          flush(done, { name: actress.name, result: 'skipped', detail: '按演员名未找到匹配' });
           continue;
         }
 
@@ -191,356 +205,106 @@ export function startDesktopSyncEmbyIdsTask(
           data: { emby_id: toEmbyIdJson(ids) },
         });
         summary.bound++;
-        const detail = `${ids.length} 个 ID：${ids.join(', ')}`;
-        pushEvent(i + 1, actress.id, actress.name, '新增绑定', 'updated', detail);
-        flush(i + 1, { name: actress.name, result: 'success', detail });
+        const detail = `已绑定 ${ids.length} 个 ID`;
+        pushEvent(done, actress.id, actress.name, '新增绑定', 'updated', detail);
+        flush(done, { name: actress.name, result: 'success', detail });
       } catch (e) {
         const detail = e instanceof Error ? e.message : '数据库或 Emby 请求失败';
         summary.error++;
-        pushEvent(i + 1, actressId, subjectName, '同步失败', 'error', detail);
-        flush(i + 1, { name: subjectName, result: 'error', detail });
+        pushEvent(done, actressId, subjectName, '同步失败', 'error', detail);
+        flush(done, { name: subjectName, result: 'error', detail });
       }
     }
 
+    if (done < actressIds.length) {
+      flush(done, undefined, 'completed:cancelled', new Date().toISOString());
+      return;
+    }
     flush(actressIds.length, undefined, 'completed', new Date().toISOString());
-    opts?.onCompleted?.();
   });
 
   return { taskId };
 }
 
-export function startDesktopSyncMovieCountsTask(
-  actressIds: Array<string | number>,
-  opts?: { onCompleted?: () => void },
-) {
+export function startDesktopSyncMovieCountsTask(actressIds: number[]) {
+  return startVideoSync(actressIds);
+}
+
+export function startDesktopTierVideoCountSyncTask(tierId: number) {
+  return startVideoSync(tierId);
+}
+
+function startVideoSync(source: number[] | number) {
   const taskId = createDesktopTaskId();
   const startedAt = new Date().toISOString();
-  const title = actressIds.length === 1 ? '刷新影片数量' : '批量刷新影片数量';
+  const title = Array.isArray(source) && source.length === 1 ? '刷新影片数量' : '批量刷新影片数量';
   const events: TierSyncLogEvent[] = [];
   let scope: string | undefined;
+  let total = Array.isArray(source) ? source.length : 0;
 
-  const flush = (
-    done: number,
-    status: string,
-    last?: { name: string; result: 'success' | 'skipped' | 'error'; detail: string },
-    finishedAt?: string,
-  ) => {
+  const flush = (status: string, last?: TierSyncLogEvent, finishedAt?: string) => {
     setDesktopTaskState(taskId, {
-      taskId,
-      kind: 'video-count-sync',
-      title,
-      scope,
-      progress: done,
-      total: actressIds.length,
-      status,
-      startedAt,
-      finishedAt,
-      currentItem: last?.name,
-      events,
-      lastProcessedItem: last,
+      taskId, kind: 'video-count-sync', title, scope, progress: events.length, total,
+      status, startedAt, finishedAt, currentItem: last?.name, events,
+      lastProcessedItem: last && { name: last.name, result: last.result, detail: last.detail },
       ...(finishedAt ? { summary: buildTierSummary(events) } : {}),
     });
   };
 
-  flush(0, 'processing');
-
+  flush('starting');
   void runDesktopTask(taskId, async () => {
-    for (let i = 0; i < actressIds.length; i++) {
-      if (isDesktopTaskCancelRequested(taskId)) {
-        flush(i, 'completed:cancelled', undefined, new Date().toISOString());
-        return;
-      }
-      const actressId = parseInt(String(actressIds[i]), 10);
-      let subjectName = `ID: ${actressId}`;
+    let rows: AsyncIterable<{ id: number; row?: SyncRow }> | Iterable<{ id: number; row: SyncRow }>;
+    if (typeof source === 'number') {
+      const tier = await prisma.tier.findUnique({ where: { id: source }, select: { name: true } });
+      if (!tier) throw new Error('分类不存在');
+      scope = `${tier.name} 分类`;
+      const actresses = await prisma.actress.findMany({
+        where: { tierId: source }, select: syncFields, orderBy: { id: 'asc' },
+      });
+      total = actresses.length;
+      rows = actresses.map((row) => ({ id: row.id, row }));
+    } else {
+      rows = selectedRows(source, (batch) => prisma.actress.findMany({
+        where: { id: { in: batch } }, select: syncFields,
+      }), taskId);
+    }
+    flush('processing');
+    for await (const { id, row } of rows) {
+      if (isDesktopTaskCancelRequested(taskId)) break;
+      const index = events.length + 1;
+      const name = row?.name ?? `ID: ${id}`;
+      if (Array.isArray(source) && total === 1) scope = name;
+      let result: TierSyncLogEvent['result'];
+      let detail: string;
+      let after: number | null = null;
+      let delta: number | null = null;
       try {
-        const actress = await prisma.actress.findUnique({ where: { id: actressId } });
-        if (!actress) {
-          const detail = '演员不存在';
-          events.push({
-            id: `${taskId}-${i + 1}`,
-            index: i + 1,
-            timestamp: new Date().toISOString(),
-            actressId,
-            subjectId: actressId,
-            subjectName,
-            name: subjectName,
-            action: '刷新影片数量',
-            result: 'error',
-            oldCount: null,
-            newCount: null,
-            delta: null,
-            detail,
-          });
-          flush(i + 1, 'processing', { name: subjectName, result: 'error', detail });
-          continue;
+        if (!row) throw new Error('演员不存在');
+        const ids = [...new Set(normalizeEmbyIdList(row.emby_id))];
+        if (!ids.length) {
+          result = 'skipped';
+          detail = '未关联 Emby ID，已跳过';
+        } else {
+          const count = await fetchActressCountFromEmby(ids);
+          delta = await updateSyncedVideoCount(row, count);
+          after = count;
+          result = 'success';
+          detail = delta === 0 ? '库存无变化' : `已同步为 ${count} 部`;
         }
-        subjectName = actress.name;
-        if (actressIds.length === 1) scope = actress.name;
-        const actressEmbyIds = normalizeEmbyIdList(actress.emby_id);
-        if (actressEmbyIds.length === 0) {
-          const detail = '未关联 Emby ID，已跳过';
-          events.push({
-            id: `${taskId}-${i + 1}`,
-            index: i + 1,
-            timestamp: new Date().toISOString(),
-            actressId: actress.id,
-            subjectId: actress.id,
-            subjectName: actress.name,
-            name: actress.name,
-            action: '刷新影片数量',
-            result: 'skipped',
-            before: actress.video_count,
-            after: null,
-            oldCount: actress.video_count,
-            newCount: null,
-            delta: null,
-            detail,
-          });
-          flush(i + 1, 'processing', { name: actress.name, result: 'skipped', detail });
-          continue;
-        }
-
-        const uniqueEmbyPersonIds = Array.from(new Set(actressEmbyIds));
-        const newCount = await fetchActressCountFromEmby(uniqueEmbyPersonIds);
-        const videoDelta = await updateSyncedVideoCount(actress, newCount);
-
-        const detail = videoDelta === 0 ? '库存无变化' : `已同步为 ${newCount} 部`;
-        events.push({
-          id: `${taskId}-${i + 1}`,
-          index: i + 1,
-          timestamp: new Date().toISOString(),
-          actressId: actress.id,
-          subjectId: actress.id,
-          subjectName: actress.name,
-          name: actress.name,
-          action: '刷新影片数量',
-          result: 'success',
-          before: actress.video_count,
-          after: newCount,
-          oldCount: actress.video_count,
-          newCount,
-          delta: videoDelta,
-          detail,
-        });
-        flush(i + 1, 'processing', { name: actress.name, result: 'success', detail });
-      } catch (e) {
-        const detail = e instanceof Error ? e.message : typeof e === 'string' ? e : '同步失败';
-        events.push({
-          id: `${taskId}-${i + 1}`,
-          index: i + 1,
-          timestamp: new Date().toISOString(),
-          actressId,
-          subjectId: actressId,
-          subjectName,
-          name: subjectName,
-          action: '刷新影片数量',
-          result: 'error',
-          oldCount: null,
-          newCount: null,
-          delta: null,
-          detail,
-        });
-        flush(i + 1, 'processing', { name: subjectName, result: 'error', detail });
+      } catch (error) {
+        result = 'error';
+        detail = error instanceof Error ? error.message : '同步失败';
       }
+      const before = row?.video_count ?? null;
+      const event = {
+        id: `${taskId}-${index}`, index, timestamp: new Date().toISOString(),
+        actressId: id, subjectId: id, subjectName: name, name, action: '刷新影片数量',
+        result, detail, before, after, oldCount: before, newCount: after, delta,
+      };
+      events.push(event);
+      flush('processing', event);
     }
-
-    flush(actressIds.length, 'completed', undefined, new Date().toISOString());
-    opts?.onCompleted?.();
+    flush(events.length < total ? 'completed:cancelled' : 'completed', undefined, new Date().toISOString());
   });
-
-  return { taskId };
-}
-
-export function startDesktopTierVideoCountSyncTask(tierId: number, opts?: { onCompleted?: () => void }) {
-  const taskId = createDesktopTaskId();
-  const startedAt = new Date().toISOString();
-  setDesktopTaskState(taskId, {
-    taskId,
-    kind: 'video-count-sync',
-    title: '批量刷新影片数量',
-    progress: 0,
-    total: 0,
-    status: 'starting',
-    startedAt,
-  });
-
-  void runDesktopTask(taskId, async () => {
-    const tier = await prisma.tier.findUnique({ where: { id: tierId } });
-    if (!tier) {
-      setDesktopTaskState(taskId, {
-        taskId,
-        kind: 'video-count-sync',
-        title: '批量刷新影片数量',
-        progress: 0,
-        total: 0,
-        status: 'error:tier_not_found',
-        startedAt,
-        finishedAt: new Date().toISOString(),
-        events: [],
-      });
-      return;
-    }
-    const scope = `${tier.name} 分级`;
-
-    const actresses = await prisma.actress.findMany({
-      where: { tierId },
-      orderBy: { id: 'asc' },
-    });
-    const events: TierSyncLogEvent[] = [];
-
-    const flush = (
-      done: number,
-      last?: { name: string; result: 'success' | 'skipped' | 'error'; detail: string },
-    ) => {
-      setDesktopTaskState(taskId, {
-        taskId,
-        kind: 'video-count-sync',
-        title: '批量刷新影片数量',
-        scope,
-        progress: done,
-        total: actresses.length,
-        status: 'processing',
-        startedAt,
-        currentItem: last?.name,
-        events,
-        lastProcessedItem: last,
-      });
-    };
-
-    setDesktopTaskState(taskId, {
-      taskId,
-      kind: 'video-count-sync',
-      title: '批量刷新影片数量',
-      scope,
-      progress: 0,
-      total: actresses.length,
-      status: 'processing',
-      startedAt,
-      events: [],
-    });
-    if (actresses.length === 0) {
-      setDesktopTaskState(taskId, {
-        taskId,
-        kind: 'video-count-sync',
-        title: '批量刷新影片数量',
-        scope,
-        progress: 0,
-        total: 0,
-        status: 'completed',
-        startedAt,
-        finishedAt: new Date().toISOString(),
-        events: [],
-        summary: buildTierSummary(events),
-      });
-      opts?.onCompleted?.();
-      return;
-    }
-
-    for (let i = 0; i < actresses.length; i++) {
-      if (isDesktopTaskCancelRequested(taskId)) {
-        setDesktopTaskState(taskId, {
-          taskId,
-          kind: 'video-count-sync',
-          title: '批量刷新影片数量',
-          scope,
-          progress: i,
-          total: actresses.length,
-          status: 'completed:cancelled',
-          startedAt,
-          finishedAt: new Date().toISOString(),
-          events,
-          summary: buildTierSummary(events),
-        });
-        return;
-      }
-      const actress = actresses[i];
-      try {
-        const actressEmbyIds = normalizeEmbyIdList(actress.emby_id);
-        if (actressEmbyIds.length === 0) {
-          const ev: TierSyncLogEvent = {
-            id: `${taskId}-${i + 1}`,
-            index: i + 1,
-            timestamp: new Date().toISOString(),
-            actressId: actress.id,
-            subjectId: actress.id,
-            subjectName: actress.name,
-            name: actress.name,
-            action: '刷新影片数量',
-            result: 'skipped',
-            before: actress.video_count,
-            after: null,
-            oldCount: actress.video_count,
-            newCount: null,
-            delta: null,
-            detail: '未关联 Emby ID，已跳过',
-          };
-          events.push(ev);
-          flush(i + 1, { name: actress.name, result: 'skipped', detail: ev.detail });
-          continue;
-        }
-
-        const uniqueEmbyPersonIds = Array.from(new Set(actressEmbyIds));
-        const newCount = await fetchActressCountFromEmby(uniqueEmbyPersonIds);
-        const videoDelta = await updateSyncedVideoCount(actress, newCount);
-
-        const ev: TierSyncLogEvent = {
-          id: `${taskId}-${i + 1}`,
-          index: i + 1,
-          timestamp: new Date().toISOString(),
-          actressId: actress.id,
-          subjectId: actress.id,
-          subjectName: actress.name,
-          name: actress.name,
-          action: '刷新影片数量',
-          result: 'success',
-          before: actress.video_count,
-          after: newCount,
-          oldCount: actress.video_count,
-          newCount,
-          delta: videoDelta,
-          detail: videoDelta === 0 ? '库存无变化' : `已同步为 ${newCount} 部`,
-        };
-        events.push(ev);
-        flush(i + 1, { name: actress.name, result: 'success', detail: ev.detail });
-      } catch (e) {
-        const detail = e instanceof Error ? e.message : typeof e === 'string' ? e : '同步失败';
-        const ev: TierSyncLogEvent = {
-          id: `${taskId}-${i + 1}`,
-          index: i + 1,
-          timestamp: new Date().toISOString(),
-          actressId: actress.id,
-          subjectId: actress.id,
-          subjectName: actress.name,
-          name: actress.name,
-          action: '刷新影片数量',
-          result: 'error',
-          before: actress.video_count,
-          after: null,
-          oldCount: actress.video_count,
-          newCount: null,
-          delta: null,
-          detail,
-        };
-        events.push(ev);
-        flush(i + 1, { name: actress.name, result: 'error', detail });
-      }
-    }
-
-    setDesktopTaskState(taskId, {
-      taskId,
-      kind: 'video-count-sync',
-      title: '批量刷新影片数量',
-      scope,
-      progress: actresses.length,
-      total: actresses.length,
-      status: 'completed',
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      events,
-      summary: buildTierSummary(events),
-    });
-    opts?.onCompleted?.();
-  });
-
   return { taskId };
 }

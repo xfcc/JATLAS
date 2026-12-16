@@ -86,7 +86,7 @@ describe('desktop data service actress asset update time', () => {
     prismaMock.actress.findUnique.mockResolvedValue(actressRow(18, assetUpdatedAt) as never);
     prismaMock.actress.update.mockResolvedValue(actressRow(18, assetUpdatedAt) as never);
 
-    const updated = await updateDesktopActress(128, input(18));
+    const updated = await updateDesktopActress(128, input(18), { video_count: 18, embyIds: [] });
 
     expect(prismaMock.actress.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -103,7 +103,7 @@ describe('desktop data service actress asset update time', () => {
     prismaMock.actress.findUnique.mockResolvedValue(actressRow(18, oldAssetUpdatedAt) as never);
     prismaMock.actress.update.mockResolvedValue(actressRow(21, newAssetUpdatedAt) as never);
 
-    const updated = await updateDesktopActress(128, input(21));
+    const updated = await updateDesktopActress(128, input(21), { video_count: 18, embyIds: [] });
 
     expect(prismaMock.actress.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -123,7 +123,7 @@ describe('desktop data service actress asset update time', () => {
     prismaMock.actress.findUnique.mockResolvedValue(actressRow(21, assetExpandedAt) as never);
     prismaMock.actress.update.mockResolvedValue(actressRow(18, assetExpandedAt) as never);
 
-    const updated = await updateDesktopActress(128, input(18));
+    const updated = await updateDesktopActress(128, input(18), { video_count: 21, embyIds: [] });
 
     expect(prismaMock.actress.update).toHaveBeenCalledWith(
       expect.objectContaining({

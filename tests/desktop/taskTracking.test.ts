@@ -42,6 +42,16 @@ describe('desktop task tracking', () => {
     expect(receive.mock.lastCall?.[0].events).toEqual([failedEvent, finalEvent]);
   });
 
+  it('skips unchanged progress ticks but always delivers the terminal state', async () => {
+    jest.useFakeTimers();
+    const running = { ...completed, phase: 'running' as const, status: 'processing', events: [] };
+    const poll = jest.fn().mockResolvedValueOnce(running).mockResolvedValueOnce(running).mockResolvedValueOnce(completed);
+    const receive = jest.fn();
+    trackDesktopTask(poll, receive, () => {});
+    await jest.advanceTimersByTimeAsync(900);
+    expect(receive.mock.calls).toEqual([[running], [completed]]);
+  });
+
   it('ignores responses received after tracking has been stopped', async () => {
     let resolve!: (task: TaskState) => void;
     const received = jest.fn();

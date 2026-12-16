@@ -1,3 +1,4 @@
+import { scopeDatabaseStorage } from '../shared/databaseStorage';
 import { app, BrowserWindow, dialog, ipcMain, net } from 'electron';
 import fs from 'fs';
 import path from 'path';
@@ -25,7 +26,8 @@ import {
   createDesktopTier,
   deleteDesktopActress,
   deleteDesktopTier,
-  getDesktopActresses,
+  getDesktopActressPage,
+  getDesktopActressIds,
   getDesktopAssetLogChart,
   getDesktopDashboardStats,
   getDesktopTiers,
@@ -126,8 +128,8 @@ function migrationRequiredState(
   };
 }
 
-async function prepareConfiguredDatabase(config: DesktopRuntimeConfig, configPath: string, message: string) {
-  const migration = await getDatabaseMigrationStatus(config);
+async function prepareConfiguredDatabase(config: DesktopRuntimeConfig, configPath: string, message: string, allowCreate = false) {
+  const migration = await getDatabaseMigrationStatus(config, allowCreate);
   if (migration.required) {
     return migrationRequiredState(configPath, migration);
   }
@@ -227,13 +229,15 @@ function registerIpcHandlers() {
 
   ipcMain.handle(
     IPC_CHANNELS.SAVE_CONFIG_AND_INIT,
-    async (_event, config: DesktopRuntimeConfig) => withDatabaseTransition(async (): Promise<DesktopBootstrapState> => {
+    async (_event, incoming: DesktopRuntimeConfig) => withDatabaseTransition(async (): Promise<DesktopBootstrapState> => {
       const userDataPath = app.getPath('userData');
       const configPath = getDesktopConfigPath(userDataPath);
       const previousConfig = await loadDesktopRuntimeConfig(userDataPath);
+      const config = scopeDatabaseStorage(previousConfig, incoming);
       const isDatabaseSwitch = Boolean(previousConfig && previousConfig.databaseUrl !== config.databaseUrl);
       try {
-        const state = await prepareConfiguredDatabase(config, configPath, '配置已保存，数据库已初始化。');
+        const createDefault = config.databaseUrl === getDefaultDatabaseFile(userDataPath).databaseUrl && !isDesktopReady;
+        const state = await prepareConfiguredDatabase(config, configPath, '配置已保存，数据库已初始化。', createDefault);
         await resetDesktopPrismaClient();
         if (state.migration?.required && isDatabaseSwitch && previousConfig) {
           await saveDesktopPreviousRuntimeConfig(userDataPath, previousConfig);
@@ -344,6 +348,7 @@ function registerIpcHandlers() {
       if (changesEmbyConnection && hasActiveTasks()) {
         throw new Error('请等待后台任务结束后再修改 Emby 连接。');
       }
+      config = scopeDatabaseStorage(currentConfig, config);
       savingEmbyConnection = changesEmbyConnection;
       await saveDesktopRuntimeConfig(userDataPath, config);
       applyDesktopRuntimeEnv(config);
@@ -358,14 +363,14 @@ function registerIpcHandlers() {
     return getDesktopTiers();
   });
 
-  handleDatabaseOperation(IPC_CHANNELS.LIST_ACTRESSES, getDesktopActresses);
+  handleDatabaseOperation(IPC_CHANNELS.LIST_ACTRESS_PAGE, getDesktopActressPage);
 
   handleDatabaseOperation(IPC_CHANNELS.CREATE_ACTRESS, async (input) => {
     return createDesktopActress(input);
   });
 
-  handleDatabaseOperation(IPC_CHANNELS.UPDATE_ACTRESS, async (id: number, input) => {
-    return updateDesktopActress(id, input);
+  handleDatabaseOperation(IPC_CHANNELS.UPDATE_ACTRESS, async (id, input, baseline) => {
+    return updateDesktopActress(id, input, baseline);
   });
 
   handleDatabaseOperation(IPC_CHANNELS.DELETE_ACTRESS, async (id: number) => {
@@ -426,12 +431,16 @@ function registerIpcHandlers() {
     return getDesktopAssetLogChart();
   });
 
-  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_EMBY_IDS, async (ids: number[]) => {
+  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_EMBY_IDS, async (source) => {
+    const ids = Array.isArray(source) ? source : await getDesktopActressIds(source);
+    if (!ids.length) return null;
     ensureEmbyConnectionStable();
     return startDesktopSyncEmbyIdsTask(ids);
   });
 
-  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_MOVIE_COUNTS, async (ids: number[]) => {
+  handleDatabaseOperation(IPC_CHANNELS.START_SYNC_MOVIE_COUNTS, async (source) => {
+    const ids = Array.isArray(source) ? source : await getDesktopActressIds(source);
+    if (!ids.length) return null;
     ensureEmbyConnectionStable();
     return startDesktopSyncMovieCountsTask(ids);
   });

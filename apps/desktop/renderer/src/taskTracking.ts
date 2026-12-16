@@ -10,6 +10,7 @@ export function trackDesktopTask(
   onError: (error: unknown) => void,
 ) {
   let events: NonNullable<TaskState['events']> = [];
+  let previous: TaskState | undefined;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
@@ -26,7 +27,13 @@ export function trackDesktopTask(
     }
     if (stopped) return;
     if (task?.events?.length) events = events.concat(task.events);
-    onSnapshot(task?.events ? { ...task, events } : task);
+    // Emby can take several polls per request. Idle ticks need no React update.
+    if (!task || !previous || task.events?.length || isTaskTerminal(task) ||
+        task.progress !== previous.progress || task.total !== previous.total ||
+        task.phase !== previous.phase || task.status !== previous.status || task.scope !== previous.scope) {
+      onSnapshot(task?.events ? { ...task, events } : task);
+      previous = task ?? undefined;
+    }
     if (!stopped && task && !isTaskTerminal(task)) timer = setTimeout(() => void tick(), 450);
   };
   void tick();

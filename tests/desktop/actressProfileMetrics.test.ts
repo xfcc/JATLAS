@@ -2,7 +2,7 @@ import {
   formatActressAge,
   formatActressCareerDuration,
   parseProfileYear,
-} from '../../apps/desktop/renderer/src/actressProfileMetrics';
+} from '../../apps/desktop/shared/actressProfileMetrics';
 
 const now = new Date('2026-06-15T00:00:00.000Z');
 

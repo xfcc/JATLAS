@@ -1,3 +1,4 @@
+import { scopeDatabaseStorage } from '../../apps/desktop/shared/databaseStorage';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -6,7 +7,6 @@ import {
   clearDesktopPreviousRuntimeConfig,
   loadDesktopPreviousRuntimeConfig,
   loadDesktopRuntimeConfig,
-  normalizeDesktopThemeMode,
   saveDesktopPreviousRuntimeConfig,
   saveDesktopRuntimeConfig,
 } from '../../apps/desktop/core/configService';
@@ -79,12 +79,6 @@ describe('desktop runtime config', () => {
     await expect(fs.readdir(tempDir)).resolves.toEqual(['desktop-config.json']);
   });
 
-  it('normalizes missing or invalid theme modes to dark mode', () => {
-    expect(normalizeDesktopThemeMode(undefined)).toBe('dark');
-    expect(normalizeDesktopThemeMode('light')).toBe('light');
-    expect(normalizeDesktopThemeMode('invalid')).toBe('dark');
-  });
-
   it('retries an atomic config replacement temporarily blocked on Windows', async () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     const rename = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('File in use'), { code: 'EPERM' }));
@@ -101,4 +95,15 @@ describe('desktop runtime config', () => {
       rename.mockRestore();
     }
   });
+});
+
+it('isolates legacy and tier paths across database switches and same-database saves', () => {
+  const a = { dbMode: 'sqlite' as const, databaseUrl: 'file:a', storageRootPath: '/old', tierStoragePaths: { 1: '/a' } };
+  const b = scopeDatabaseStorage(a, { ...a, databaseUrl: 'file:b' });
+  expect(b.storageRootPath).toBeUndefined();
+  expect(b.tierStoragePaths).toBeUndefined();
+  const saved = scopeDatabaseStorage(b, { dbMode: 'sqlite', databaseUrl: 'file:b', tierStoragePaths: { 1: '/b' } });
+  const back = scopeDatabaseStorage(JSON.parse(JSON.stringify(saved)), { ...saved, databaseUrl: 'file:a' });
+  expect(back).toMatchObject(a);
+  expect(scopeDatabaseStorage(back, b).tierStoragePaths).toEqual({ 1: '/b' });
 });

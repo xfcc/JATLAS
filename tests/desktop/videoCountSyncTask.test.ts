@@ -42,9 +42,10 @@ describe('desktop movie count sync task', () => {
   });
 
   it('uses the full batch log contract for selected actresses and only advances expansion time on increases', async () => {
-    prismaMock.actress.findUnique
-      .mockResolvedValueOnce({ id: 1, name: 'Increase', video_count: 10, emby_id: '["a"]' } as never)
-      .mockResolvedValueOnce({ id: 2, name: 'Decrease', video_count: 10, emby_id: '["b"]' } as never);
+    prismaMock.actress.findMany.mockResolvedValue([
+      { id: 1, name: 'Increase', video_count: 10, emby_id: '["a"]' },
+      { id: 2, name: 'Decrease', video_count: 10, emby_id: '["b"]' },
+    ] as never);
     fetchCountMock.mockResolvedValueOnce(12).mockResolvedValueOnce(8);
     prismaMock.actress.update.mockResolvedValue({} as never);
     prismaMock.assetLog.create.mockResolvedValue({} as never);
@@ -109,7 +110,6 @@ describe('desktop movie count sync task', () => {
         BEGIN SELECT RAISE(ABORT, 'cannot write log'); END`;
 
       prismaMock.tier.findUnique.mockResolvedValue({ id: 1, name: 'A' } as never);
-      prismaMock.actress.findUnique.mockResolvedValue(actress);
       prismaMock.actress.findMany.mockResolvedValue([actress]);
       (prismaMock.actress.update as jest.Mock).mockImplementation(client.actress.update);
       (prismaMock.assetLog.create as jest.Mock).mockImplementation(client.assetLog.create);
@@ -132,7 +132,7 @@ describe('desktop movie count sync task', () => {
   });
 
   it('uses the same event and summary fields for a single-actress refresh', async () => {
-    prismaMock.actress.findUnique.mockResolvedValue({ id: 1, name: 'Single', video_count: 10, emby_id: '["a"]' } as never);
+    prismaMock.actress.findMany.mockResolvedValue([{ id: 1, name: 'Single', video_count: 10, emby_id: '["a"]' }] as never);
     fetchCountMock.mockResolvedValue(10);
 
     const { taskId } = startDesktopSyncMovieCountsTask([1]);

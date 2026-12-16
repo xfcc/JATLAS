@@ -80,6 +80,18 @@ describe('renderer components', () => {
     expect(html).toContain('重试失败项 (2)');
   });
 
+  it('mounts the latest 500 log lines and offers earlier entries without losing the final summary', () => {
+    const html = renderToStaticMarkup(React.createElement(ActivityLogPane, {
+      open: true, running: false, failed: false, hasActivities: true,
+      lines: Array.from({ length: 503 }, (_, i) => ({ id: String(i), kind: 'event' as const, text: `line-${i}!` })),
+      bodyRef: { current: null }, lastLineRef: { current: null }, onClose: () => undefined,
+    }));
+    expect(html).toContain('查看更早的日志');
+    expect(html).not.toContain('line-2!');
+    expect(html).toContain('line-3!');
+    expect(html).toContain('line-502!');
+  });
+
   it('marks retired actresses beside the name without adding status to active names', () => {
     const retiredHtml = renderToStaticMarkup(React.createElement(ActressNameCell, {
       name: '松田海',

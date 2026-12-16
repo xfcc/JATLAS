@@ -2,7 +2,8 @@ import {
   assetHealthLabel,
   getAssetHealthStatus,
   sortActresses,
-} from '../../apps/desktop/renderer/src/assetHealth';
+  tierSummary,
+} from '../../apps/desktop/shared/assetHealth';
 import type { DesktopActress } from '../../apps/desktop/core/desktopDataService';
 
 function actress(input: Partial<DesktopActress> & Pick<DesktopActress, 'name'>): DesktopActress {
@@ -31,6 +32,13 @@ function actress(input: Partial<DesktopActress> & Pick<DesktopActress, 'name'>):
 }
 
 describe('asset health helpers', () => {
+  it('clamps six months to February and excludes the exact cutoff', () => {
+    const rows = [27, 28].map((day) => actress({
+      name: String(day), video_count: day, asset_expanded_at: new Date(2026, 1, day, 12).toISOString(),
+    }));
+    expect(tierSummary(rows, 27, new Date(2026, 7, 31, 12))).toEqual({ videos: 55, overLimit: 1, stale: 1 });
+  });
+
   it('labels healthy, warning, and overloaded asset states from tier limits', () => {
     expect(assetHealthLabel(getAssetHealthStatus(12, null))).toBe('健康');
     expect(assetHealthLabel(getAssetHealthStatus(100, 100))).toBe('健康');

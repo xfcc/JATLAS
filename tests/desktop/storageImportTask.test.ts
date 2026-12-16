@@ -53,7 +53,7 @@ describe('desktop storage import task', () => {
     const state = await waitForTerminalTask(taskId);
 
     expect(state.summary).toMatchObject({ existingOther: 1, created: 0, error: 0 });
-    expect(state.events).toEqual([expect.objectContaining({ action: '存在于其他分级', result: 'skipped' })]);
+    expect(state.events).toEqual([expect.objectContaining({ action: '存在于其他分类', result: 'skipped' })]);
   });
 
   it('summarizes current-tier existing names and only emits important import events', async () => {
@@ -136,35 +136,8 @@ describe('desktop storage import task', () => {
     (prismaMock.$transaction as jest.Mock).mockImplementation(async (callback: (client: PrismaClient) => unknown) =>
       callback(prismaMock as unknown as PrismaClient),
     );
-    prismaMock.actress.create.mockResolvedValue({
-      id: 128,
-      name: 'Mikami Yua',
-      tierId: 1,
-      video_count: 0,
-      status: 'active',
-      emby_id: '[]',
-      roman: '',
-      aliases: '[]',
-      birthday: '',
-      cup: '',
-      bust: '',
-      waist: '',
-      hip: '',
-      career_from: '',
-      career_to: '',
-      minnano_url: '',
-      avatar_path: '',
-      measurements: '',
-      birth_date: '',
-      career_period: '',
-      cup_size: '',
-      height: '',
-      tags: '[]',
-      asset_updated_at: now,
-      created_at: now,
-      updated_at: now,
-    });
-    prismaMock.assetLog.create.mockResolvedValue({} as never);
+    prismaMock.actress.createManyAndReturn.mockResolvedValue([{ id: 128, name: 'Mikami Yua' }] as never);
+    prismaMock.assetLog.createMany.mockResolvedValue({ count: 1 });
 
     const { taskId } = startDesktopStorageImportTask(1, [
       'Mikami Yua',
@@ -177,7 +150,7 @@ describe('desktop storage import task', () => {
 
     expect(state.kind).toBe('storage-import');
     expect(state.title).toBe('批量导入演员');
-    expect(state.scope).toBe('S 分级');
+    expect(state.scope).toBe('S 分类');
     expect(state.progress).toBe(5);
     expect(state.total).toBe(5);
     expect(state.summary).toMatchObject({
@@ -198,14 +171,14 @@ describe('desktop storage import task', () => {
         action: '新增演员',
         result: 'created',
         subjectId: 128,
-        detail: '已新增到 S 分级，演员 ID #128',
+        detail: '已新增到 S 分类，演员 ID #128',
       }),
       expect.objectContaining({
         index: 3,
         subjectName: 'Minami Aizawa',
-        action: '存在于其他分级',
+        action: '存在于其他分类',
         result: 'skipped',
-        detail: '已存在于 A 分级',
+        detail: '已存在于 A 分类',
       }),
     ]);
   });

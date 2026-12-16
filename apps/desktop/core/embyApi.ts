@@ -11,6 +11,7 @@ interface EmbyPersonSearchResponse {
 }
 
 const EMBY_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_PERSON_REQUESTS = 4;
 
 async function fetchEmbyJson<T>(url: string, failureMessage: string): Promise<T> {
   const controller = new AbortController();
@@ -49,11 +50,13 @@ export async function fetchActressCountFromEmby(embyPersonIds: string[]): Promis
   const apiKey = process.env.EMBY_API_KEY;
 
   if (!baseUrl || !apiKey) {
-    throw new Error('Emby server URL or API key is not configured in environment variables.');
+    throw new Error('请在配置中填写 Emby 服务地址和 API Key。');
   }
 
-  const counts = await Promise.all(
-    embyPersonIds.map(async (personId) => {
+  let total = 0;
+  for (let i = 0; i < embyPersonIds.length; i += MAX_PERSON_REQUESTS) {
+    const batch = embyPersonIds.slice(i, i + MAX_PERSON_REQUESTS);
+    const counts = await Promise.allSettled(batch.map(async (personId) => {
       const params = new URLSearchParams({
         Recursive: 'true',
         IncludeItemTypes: 'Movie,Video',
@@ -65,13 +68,17 @@ export async function fetchActressCountFromEmby(embyPersonIds: string[]): Promis
       const data = await fetchEmbyJson<EmbyItemCountResponse | null>(url, 'Emby 影片数量请求失败：');
       const count = data?.TotalRecordCount;
       if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-        throw new Error(`Emby 影片数量响应无效：${personId}`);
+        throw new Error('Emby 影片数量响应无效。');
       }
       return count;
-    }),
-  );
-
-  return counts.reduce((total: number, count: number) => total + count, 0);
+    }));
+    for (const result of counts) {
+      if (result.status === 'rejected') throw result.reason;
+      total += result.value;
+      if (total > 2147483647) throw new Error('Emby 影片数量超出台账可保存的范围。');
+    }
+  }
+  return total;
 }
 
 export async function fetchEmbyIdsByName(actressName: string): Promise<string[]> {
@@ -79,7 +86,7 @@ export async function fetchEmbyIdsByName(actressName: string): Promise<string[]>
   const apiKey = process.env.EMBY_API_KEY;
 
   if (!baseUrl || !apiKey) {
-    throw new Error('Emby server URL or API key is not configured in environment variables.');
+    throw new Error('请在配置中填写 Emby 服务地址和 API Key。');
   }
 
   const term = actressName.trim();
@@ -94,7 +101,7 @@ export async function fetchEmbyIdsByName(actressName: string): Promise<string[]>
 
   const url = `${baseUrl}/emby/Persons?${params.toString()}`;
 
-  const data = await fetchEmbyJson<EmbyPersonSearchResponse | null>(url, 'Failed to fetch data from Emby: ');
+  const data = await fetchEmbyJson<EmbyPersonSearchResponse | null>(url, 'Emby 人物查询失败：');
   if (!Array.isArray(data?.Items)) throw new Error('Emby 人物搜索响应无效。');
   const ids = data.Items.filter(isEmbyPerson).map((person) => person.Id.trim());
   return [...new Set(ids.filter(Boolean))];

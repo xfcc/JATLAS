@@ -1,6 +1,8 @@
+import type { ActressPage, ActressPageRequest } from './actressPage';
 import type { DesktopBootstrapState } from '../core/bootstrapService';
 import type { DesktopRuntimeConfig } from '../core/configService';
 import type {
+  ActressSyncBaseline,
   DesktopActress,
   DesktopActressInput,
   DesktopAssetLogChartRow,
@@ -21,7 +23,7 @@ export const IPC_CHANNELS = {
   GET_RUNTIME_CONFIG: 'desktop:get-runtime-config',
   SAVE_RUNTIME_CONFIG: 'desktop:save-runtime-config',
   LIST_TIERS: 'desktop:list-tiers',
-  LIST_ACTRESSES: 'desktop:list-actresses',
+  LIST_ACTRESS_PAGE: 'desktop:list-actress-page',
   CREATE_ACTRESS: 'desktop:create-actress',
   UPDATE_ACTRESS: 'desktop:update-actress',
   DELETE_ACTRESS: 'desktop:delete-actress',
@@ -76,16 +78,16 @@ export type IpcInvokeMap = {
     args: [];
     result: DesktopTier[];
   };
-  [IPC_CHANNELS.LIST_ACTRESSES]: {
-    args: [query?: string, tierId?: number, metric?: AssetActressMetric];
-    result: DesktopActress[];
+  [IPC_CHANNELS.LIST_ACTRESS_PAGE]: {
+    args: [ActressPageRequest];
+    result: ActressPage;
   };
   [IPC_CHANNELS.CREATE_ACTRESS]: {
     args: [DesktopActressInput];
     result: DesktopActress;
   };
   [IPC_CHANNELS.UPDATE_ACTRESS]: {
-    args: [number, DesktopActressInput];
+    args: [number, DesktopActressInput, ActressSyncBaseline];
     result: DesktopActress;
   };
   [IPC_CHANNELS.DELETE_ACTRESS]: {
@@ -121,12 +123,12 @@ export type IpcInvokeMap = {
     result: DesktopAssetLogChartRow[];
   };
   [IPC_CHANNELS.START_SYNC_EMBY_IDS]: {
-    args: [number[]];
-    result: { taskId: string };
+    args: [number[] | AssetActressMetric | number];
+    result: { taskId: string } | null;
   };
   [IPC_CHANNELS.START_SYNC_MOVIE_COUNTS]: {
-    args: [number[]];
-    result: { taskId: string };
+    args: [number[] | AssetActressMetric | number];
+    result: { taskId: string } | null;
   };
   [IPC_CHANNELS.START_TIER_VIDEO_SYNC]: {
     args: [number];

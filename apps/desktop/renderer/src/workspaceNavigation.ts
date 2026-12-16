@@ -12,7 +12,7 @@ export function parseTierLimitInput(input: string) {
   const trimmed = input.trim();
   if (!trimmed) return null;
   const limit = Number(trimmed);
-  return Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : undefined;
+  return Number.isInteger(limit) && limit >= 0 && limit <= 2147483647 ? limit : undefined;
 }
 
 export type AssetCategoryCard = {
@@ -52,7 +52,7 @@ export function buildAssetCategoryCards({
       totalVideoCount,
       overloadedVideoCount,
       healthyCapacity,
-      usageText: `${usage.toFixed(1)}%`,
+      usageText: healthyCapacity === 0 && totalVideoCount > 0 ? '上限为 0' : `${usage.toFixed(1)}%`,
     };
   });
 }

@@ -160,7 +160,7 @@ export function setDesktopTaskState(taskId: string, input: TaskStateInput) {
     desktopTasks.delete(taskId);
   }
   desktopTasks.set(taskId, task);
-  pruneDesktopTasks();
+  if (isDesktopTaskTerminal(task)) pruneDesktopTasks();
   return task;
 }
 

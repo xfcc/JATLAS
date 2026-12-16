@@ -28,6 +28,23 @@ describe('Emby Fetcher', () => {
     expect(count).toBe(42);
   });
 
+  it('limits multi-ID fan-out and sums all batches', async () => {
+    let active = 0, peak = 0;
+    (global.fetch as jest.Mock).mockImplementation(async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return { ok: true, json: async () => ({ TotalRecordCount: 3 }) };
+    });
+    await expect(fetchActressCountFromEmby(Array.from({ length: 11 }, (_, i) => String(i)))).resolves.toBe(33);
+    expect(peak).toBe(4);
+  });
+
+  it('rejects totals beyond the database integer range', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ TotalRecordCount: 2147483647 }) });
+    await expect(fetchActressCountFromEmby(['a', 'b'])).rejects.toThrow('超出');
+  });
+
   it('keeps a real zero count distinct from a request failure', async () => {
     (global.fetch as jest.Mock).mockResolvedValue({
       ok: true,

@@ -257,26 +257,15 @@ pre {
   color: var(--text);
 }
 
-.setup-shell,
-.login-shell {
+.setup-shell {
   min-height: 100vh;
   display: grid;
   align-content: center;
   margin: 0 auto;
-}
-
-.setup-shell {
   width: min(960px, calc(100vw - 48px)) !important;
 }
 
-.login-shell {
-  width: min(430px, calc(100vw - 48px)) !important;
-}
-
-.setup-shell > div,
-.login-shell > label,
-.login-shell > button,
-.login-shell > p {
+.setup-shell > div {
   width: 100%;
 }
 
@@ -338,7 +327,6 @@ pre {
 }
 
 .setup-shell h1::before,
-.login-shell h1::before,
 .workspace-shell > h1::before {
   content: "$";
   display: inline-block;
@@ -391,254 +379,6 @@ pre {
   background: var(--emerald);
 }
 
-.activity-launcher {
-  position: fixed;
-  top: 14px;
-  right: 22px;
-  z-index: 30;
-}
-
-.activity-icon-button {
-  position: relative;
-  display: inline-grid;
-  width: 38px;
-  height: 38px;
-  min-height: 38px;
-  place-items: center;
-  border-radius: 999px;
-  padding: 0 !important;
-  background: rgba(18, 18, 20, 0.96) !important;
-  backdrop-filter: blur(14px);
-  transition:
-    border-color 160ms ease,
-    box-shadow 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
-}
-
-.activity-icon-button svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-
-.activity-icon-button::before {
-  content: "";
-  position: absolute;
-  inset: -5px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.activity-icon-button::after {
-  content: "";
-  position: absolute;
-  right: 5px;
-  top: 5px;
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--bg);
-  border-radius: 999px;
-  background: transparent;
-}
-
-.activity-icon-button.has-unread::after {
-  background: var(--emerald);
-}
-
-.activity-icon-button.has-unread:not(.is-running) {
-  border-color: rgba(16, 185, 129, 0.56) !important;
-  box-shadow:
-    0 0 0 1px rgba(16, 185, 129, 0.16),
-    0 0 26px rgba(16, 185, 129, 0.16);
-  animation: activityUnreadPulse 1.8s ease-in-out infinite;
-}
-
-.activity-icon-button.has-unread:not(.is-running)::before {
-  border-color: rgba(16, 185, 129, 0.38);
-  animation: activityUnreadRing 1.8s ease-out infinite;
-}
-
-.activity-icon-button.has-failure::after {
-  background: var(--red);
-}
-
-.activity-icon-button.has-failure:not(.is-running) {
-  border-color: rgba(239, 68, 68, 0.58) !important;
-  color: #fca5a5 !important;
-}
-
-.activity-icon-button.has-failure.has-unread:not(.is-running) {
-  box-shadow:
-    0 0 0 1px rgba(239, 68, 68, 0.16),
-    0 0 28px rgba(239, 68, 68, 0.2);
-  animation: activityFailurePulse 1.8s ease-in-out infinite;
-}
-
-.activity-icon-button.has-failure.has-unread:not(.is-running)::before {
-  border-color: rgba(239, 68, 68, 0.42);
-  animation: activityFailureRing 1.8s ease-out infinite;
-}
-
-.activity-icon-button.is-running::after {
-  background: var(--amber);
-  box-shadow: 0 0 0 5px rgba(234, 179, 8, 0.12);
-}
-
-.activity-icon-button.is-running {
-  border-color: rgba(234, 179, 8, 0.62) !important;
-  color: #fde68a !important;
-  box-shadow:
-    0 0 0 1px rgba(234, 179, 8, 0.16),
-    0 0 30px rgba(234, 179, 8, 0.2);
-  animation: activityRunningPulse 1.35s ease-in-out infinite;
-}
-
-.activity-icon-button.is-running::before {
-  border-color: rgba(234, 179, 8, 0.46);
-  animation: activityRunningRing 1.35s ease-out infinite;
-}
-
-.activity-icon-button.is-running svg {
-  animation: activityRunningTrace 1.35s ease-in-out infinite;
-}
-
-@keyframes activityRunningPulse {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-1px);
-  }
-}
-
-@keyframes activityRunningRing {
-  0% {
-    opacity: 0.8;
-    transform: scale(0.9);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.42);
-  }
-}
-
-@keyframes activityRunningTrace {
-  0%,
-  100% {
-    opacity: 0.76;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-@keyframes activityUnreadPulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(16, 185, 129, 0.14),
-      0 0 20px rgba(16, 185, 129, 0.12);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1px rgba(16, 185, 129, 0.26),
-      0 0 34px rgba(16, 185, 129, 0.24);
-  }
-}
-
-@keyframes activityUnreadRing {
-  0% {
-    opacity: 0.68;
-    transform: scale(0.92);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.28);
-  }
-}
-
-@keyframes activityFailurePulse {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 1px rgba(239, 68, 68, 0.14),
-      0 0 22px rgba(239, 68, 68, 0.14);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1px rgba(239, 68, 68, 0.3),
-      0 0 36px rgba(239, 68, 68, 0.28);
-  }
-}
-
-@keyframes activityFailureRing {
-  0% {
-    opacity: 0.72;
-    transform: scale(0.92);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.32);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .activity-icon-button,
-  .activity-icon-button::before,
-  .activity-icon-button svg {
-    animation: none !important;
-  }
-}
-
-.activity-panel-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 28;
-  min-height: 0;
-  border: 0 !important;
-  border-radius: 0;
-  padding: 0 !important;
-  background: transparent !important;
-  cursor: default;
-}
-
-.activity-panel-backdrop:hover {
-  background: transparent !important;
-}
-
-.activity-panel {
-  position: fixed;
-  top: 60px;
-  right: 22px;
-  z-index: 31;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  width: min(520px, calc(100vw - 44px));
-  max-height: min(720px, calc(100vh - 82px));
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: rgba(5, 8, 5, 0.98);
-  box-shadow: none;
-  backdrop-filter: none;
-  overflow: hidden;
-}
-
-.activity-panel,
-.activity-panel * {
-  user-select: text;
-}
-
-.activity-panel button {
-  user-select: none;
-}
-
 .activity-panel-header {
   display: flex;
   align-items: flex-start;
@@ -688,205 +428,6 @@ pre {
 .activity-empty::before {
   content: "$ tail -f ./operation.log\a[--] 暂无记录";
   white-space: pre;
-}
-
-.activity-card {
-  border: 0;
-  border-bottom: 1px solid var(--line-soft);
-  border-radius: 0;
-  background: transparent;
-  overflow: visible;
-}
-
-.activity-card-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: baseline;
-  padding: 8px 12px 4px;
-}
-
-.activity-card h3 {
-  margin: 0;
-  color: var(--text) !important;
-  font-size: 13px;
-  text-transform: none;
-}
-
-.activity-card h3::before {
-  content: "$ 执行 ";
-  color: var(--amber);
-}
-
-.activity-card p {
-  margin: 2px 0 0;
-  font-size: 12px;
-}
-
-.activity-status {
-  flex: 0 0 auto;
-  height: fit-content;
-  border: 0;
-  border-radius: 0;
-  padding: 0;
-  color: var(--emerald);
-  background: transparent;
-  font-size: 12px;
-}
-
-.activity-status.is-error {
-  border-color: var(--red);
-  color: var(--red);
-}
-
-.activity-status.is-running {
-  border-color: var(--amber);
-  color: var(--amber);
-  animation: terminalBlink 1s steps(1, end) infinite;
-}
-
-.activity-status.is-muted {
-  color: var(--muted);
-}
-
-.activity-progress {
-  height: 1px;
-  margin: 2px 12px 4px;
-  border-radius: 0;
-  background: rgba(31, 82, 31, 0.62);
-  overflow: hidden;
-}
-
-.activity-progress span {
-  display: block;
-  height: 100%;
-  border-radius: 0;
-  background: var(--emerald);
-  transition: width 180ms ease;
-}
-
-.activity-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 12px 5px;
-  color: var(--amber);
-  font-size: 11px;
-}
-
-.activity-meta::before {
-  content: "> 进度 ";
-  color: var(--muted);
-}
-
-.activity-summary {
-  margin: 0 !important;
-  padding: 0 12px 7px 26px;
-  color: var(--text-soft) !important;
-  font-size: 13px;
-}
-
-.activity-summary::before {
-  content: ":: ";
-  margin-left: -14px;
-  color: var(--amber);
-}
-
-.activity-events {
-  display: grid;
-  gap: 0;
-  max-height: 320px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-  border-top: 0;
-}
-
-.activity-event-groups {
-  display: grid;
-  border-top: 0;
-}
-
-.activity-event-group {
-  margin: 0;
-  padding: 0 !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  backdrop-filter: none !important;
-}
-
-.activity-event-group h4 {
-  margin: 0;
-  padding: 4px 12px 3px;
-  color: var(--amber);
-  background: transparent;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.activity-event-group h4::before {
-  content: "# ";
-}
-
-.activity-event-group .activity-events {
-  border-top: 0;
-}
-
-.activity-event {
-  display: grid;
-  grid-template-columns: 42px 58px minmax(92px, 1fr) minmax(72px, auto);
-  gap: 8px;
-  align-items: baseline;
-  padding: 4px 12px;
-  border-bottom: 0;
-  color: var(--text-soft);
-  font-size: 12px;
-}
-
-.activity-event-compact {
-  grid-template-columns: 38px minmax(120px, 1fr) minmax(92px, auto);
-}
-
-.activity-event:last-child {
-  border-bottom: 0;
-}
-
-.activity-event-index,
-.activity-event-change {
-  color: var(--muted);
-}
-
-.activity-event-index {
-  margin-left: 0;
-}
-
-.activity-event-index::before {
-  content: "> ";
-  color: var(--dim);
-}
-
-.activity-event-result {
-  color: var(--emerald);
-  font-weight: 700;
-}
-
-.activity-event.result-skipped .activity-event-result {
-  color: var(--amber);
-}
-
-.activity-event.result-error .activity-event-result {
-  color: var(--red);
-}
-
-.activity-event-detail {
-  grid-column: 3 / 5;
-  color: var(--muted);
-}
-
-.activity-event-compact .activity-event-detail {
-  grid-column: auto;
 }
 
 .workspace-tab {
@@ -1002,6 +543,32 @@ pre {
 .table-sort-button:hover {
   background: transparent !important;
   color: var(--emerald) !important;
+}
+
+.actress-list-tools,
+.actress-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actress-list-tools {
+  margin-bottom: 12px;
+  justify-content: space-between;
+}
+
+.actress-pagination {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.actress-pagination select {
+  width: auto;
+}
+
+section > .actress-pagination {
+  margin-top: 12px;
 }
 
 .actress-list-table th,
@@ -1236,7 +803,6 @@ pre {
 }
 
 .workspace-shell > p:last-of-type,
-.login-shell p:last-child,
 .setup-shell p:last-child {
   color: var(--red) !important;
 }
@@ -1341,13 +907,6 @@ body {
   border-radius: 0;
   color: var(--emerald);
   background: transparent;
-}
-
-.terminal-cursor {
-  display: inline-block;
-  margin-left: 7px;
-  color: var(--emerald);
-  animation: terminalBlink 1s steps(1, end) infinite;
 }
 
 @keyframes terminalBlink {
@@ -2007,34 +1566,6 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .activity-event {
-    grid-template-columns: 34px 48px minmax(80px, 1fr);
-  }
-
-  .activity-event-compact {
-    grid-template-columns: 34px minmax(92px, 1fr);
-  }
-
-  .activity-event-change {
-    display: none;
-  }
-
-  .activity-event-detail {
-    grid-column: 3 / 4;
-  }
-
-  .activity-event-compact .activity-event-name {
-    grid-column: 2 / 3;
-  }
-
-  .activity-event-compact .activity-event-change {
-    display: inline;
-    grid-column: 2 / 3;
-  }
-
-  .activity-event-compact .activity-event-detail {
-    grid-column: 2 / 3;
-  }
 }
 
 :root[data-theme='terminal-light'] .desktop-surface,
@@ -2043,8 +1574,6 @@ body {
 :root[data-theme='terminal-light'] .operation-pane,
 :root[data-theme='terminal-light'] .operation-pane-body,
 :root[data-theme='terminal-light'] .activity-log-pane,
-:root[data-theme='terminal-light'] .activity-panel,
-:root[data-theme='terminal-light'] .activity-icon-button,
 :root[data-theme='terminal-light'] .setup-choice-card,
 :root[data-theme='terminal-light'] .setup-choice-card code,
 :root[data-theme='terminal-light'] .workspace-header,

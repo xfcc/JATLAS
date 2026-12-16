@@ -7,7 +7,7 @@ export const assetMetricCopy = {
   },
   actressesOverLimit: {
     label: '单人超限演员',
-    description: '影片数超出所属分类“单人影片上限”的演员数。',
+    description: '影片数超过单人上限的演员数，包含列表中标为预警和超限的演员。',
   },
   activeNotUpdatedThirtyDays: {
     label: '30 天未扩增',

@@ -71,5 +71,12 @@ describe('workspace navigation', () => {
     expect(buildAssetCategoryCards({ tiers: [tier], distribution: [] })[0].healthyCapacity).toBe(0);
     expect(buildAssetCategoryCards({ tiers: [{ ...tier, actressCount: 2 }], distribution: [] })[0].healthyCapacity).toBe(100);
     expect(parseTierLimitInput('0')).toBe(0);
+    expect(parseTierLimitInput('1.5')).toBeUndefined();
+    expect(parseTierLimitInput('2147483648')).toBeUndefined();
+    const [zero] = buildAssetCategoryCards({
+      tiers: [{ ...tier, total_video_limit: 0 }],
+      distribution: [{ id: 1, name: 'A', count: 1, total_video_count: 4, percentage: 100 }],
+    });
+    expect(zero).toMatchObject({ usageText: '上限为 0', overloadedVideoCount: 4 });
   });
 });

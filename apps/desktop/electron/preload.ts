@@ -11,7 +11,7 @@ const IPC_CHANNELS = {
   GET_RUNTIME_CONFIG: 'desktop:get-runtime-config',
   SAVE_RUNTIME_CONFIG: 'desktop:save-runtime-config',
   LIST_TIERS: 'desktop:list-tiers',
-  LIST_ACTRESSES: 'desktop:list-actresses',
+  LIST_ACTRESS_PAGE: 'desktop:list-actress-page',
   CREATE_ACTRESS: 'desktop:create-actress',
   UPDATE_ACTRESS: 'desktop:update-actress',
   DELETE_ACTRESS: 'desktop:delete-actress',
@@ -46,15 +46,14 @@ export type DesktopApi = {
     config: IpcInvokeMap[typeof IPC_CHANNELS.SAVE_RUNTIME_CONFIG]['args'][0],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.SAVE_RUNTIME_CONFIG]['result']>;
   listTiers: () => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_TIERS]['result']>;
-  listActresses: (
-    ...args: IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['args']
-  ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESSES]['result']>;
+  listActressPage: (
+    ...args: IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESS_PAGE]['args']
+  ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.LIST_ACTRESS_PAGE]['result']>;
   createActress: (
     input: IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['args'][0],
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.CREATE_ACTRESS]['result']>;
   updateActress: (
-    id: IpcInvokeMap[typeof IPC_CHANNELS.UPDATE_ACTRESS]['args'][0],
-    input: IpcInvokeMap[typeof IPC_CHANNELS.UPDATE_ACTRESS]['args'][1],
+    ...args: IpcInvokeMap[typeof IPC_CHANNELS.UPDATE_ACTRESS]['args']
   ) => Promise<IpcInvokeMap[typeof IPC_CHANNELS.UPDATE_ACTRESS]['result']>;
   deleteActress: (
     id: IpcInvokeMap[typeof IPC_CHANNELS.DELETE_ACTRESS]['args'][0],
@@ -114,9 +113,9 @@ const desktopApi: DesktopApi = {
   getRuntimeConfig: () => ipcRenderer.invoke(IPC_CHANNELS.GET_RUNTIME_CONFIG),
   saveRuntimeConfig: (config) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_RUNTIME_CONFIG, config),
   listTiers: () => ipcRenderer.invoke(IPC_CHANNELS.LIST_TIERS),
-  listActresses: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIST_ACTRESSES, ...args),
+  listActressPage: (...args) => ipcRenderer.invoke(IPC_CHANNELS.LIST_ACTRESS_PAGE, ...args),
   createActress: (input) => ipcRenderer.invoke(IPC_CHANNELS.CREATE_ACTRESS, input),
-  updateActress: (id, input) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_ACTRESS, id, input),
+  updateActress: (...args) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_ACTRESS, ...args),
   deleteActress: (id) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_ACTRESS, id),
   fetchMinnanoProfile: (name, sourceUrl) => ipcRenderer.invoke(IPC_CHANNELS.FETCH_MINNANO_PROFILE, name, sourceUrl),
   selectAvatarFile: (actressName) => ipcRenderer.invoke(IPC_CHANNELS.SELECT_AVATAR_FILE, actressName),

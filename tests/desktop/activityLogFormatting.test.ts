@@ -13,13 +13,11 @@ import {
   getActressCreatedSnapshot,
   getActressDeletedSnapshot,
   getActressUpdateChanges,
-  getEmbyIdSyncEventGroups,
   getRuntimeSettingsChanges,
   getStorageScanLogEntries,
   getTierCreatedSnapshot,
   getTierDeletedSnapshot,
   getTierUpdateChanges,
-  getVideoCountSyncEventGroups,
 } from '../../apps/desktop/renderer/src/activityLogFormatting';
 
 describe('activity log formatting', () => {
@@ -55,7 +53,7 @@ describe('activity log formatting', () => {
         },
         120,
       ),
-    ).toBe('扫描 120 个文件夹，识别 118 个有效演员名。当前分级已存在 72 人，新增 43 人，存在于其他分级 3 人。');
+    ).toBe('扫描 120 个文件夹，识别 118 个有效演员名。当前分类已存在 72 人，新增 43 人，存在于其他分类 3 人。');
   });
 
   it('includes write failures only when they exist', () => {
@@ -75,7 +73,7 @@ describe('activity log formatting', () => {
         },
         5,
       ),
-    ).toBe('扫描 5 个文件夹，识别 4 个有效演员名。当前分级已存在 0 人，新增 1 人，存在于其他分级 1 人，写入失败 2 人。');
+    ).toBe('扫描 5 个文件夹，识别 4 个有效演员名。当前分类已存在 0 人，新增 1 人，存在于其他分类 1 人，写入失败 2 人。');
   });
 
   it('formats video count sync summaries around changed, unchanged, skipped, and failed actresses', () => {
@@ -94,75 +92,6 @@ describe('activity log formatting', () => {
     ).toBe('检查 88 位演员，更新 12 人，无变化 61 人，未绑定 Emby ID 13 人，失败 2 人。影片数量净增 23 部。');
   });
 
-  it('groups video count sync details into increased, decreased, and failed only', () => {
-    const groups = getVideoCountSyncEventGroups([
-      {
-        id: '1',
-        index: 1,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Mikami Yua',
-        action: '刷新影片数量',
-        result: 'success',
-        before: 18,
-        after: 21,
-        delta: 3,
-        detail: '已同步为 21 部',
-      },
-      {
-        id: '2',
-        index: 2,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Example A',
-        action: '刷新影片数量',
-        result: 'success',
-        before: 22,
-        after: 18,
-        delta: -4,
-        detail: '已同步为 18 部',
-      },
-      {
-        id: '3',
-        index: 3,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'No Change',
-        action: '刷新影片数量',
-        result: 'success',
-        before: 12,
-        after: 12,
-        delta: 0,
-        detail: '库存无变化',
-      },
-      {
-        id: '4',
-        index: 4,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'No Emby',
-        action: '刷新影片数量',
-        result: 'skipped',
-        before: 8,
-        after: null,
-        delta: null,
-        detail: '未关联 Emby ID，已跳过',
-      },
-      {
-        id: '5',
-        index: 5,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Another Name',
-        action: '刷新影片数量',
-        result: 'error',
-        before: 6,
-        after: null,
-        delta: null,
-        detail: 'Emby 请求超时',
-      },
-    ]);
-
-    expect(groups.increased.map((event) => event.subjectName)).toEqual(['Mikami Yua']);
-    expect(groups.decreased.map((event) => event.subjectName)).toEqual(['Example A']);
-    expect(groups.failed.map((event) => event.subjectName)).toEqual(['Another Name']);
-  });
-
   it('formats Emby ID sync summaries around existing, bound, not found, and failed actresses', () => {
     expect(
       formatEmbyIdSyncSummaryText(
@@ -176,51 +105,6 @@ describe('activity log formatting', () => {
         88,
       ),
     ).toBe('检查 88 位演员，已有 Emby ID 61 人，新增绑定 12 人，Emby 未找到 13 人，失败 2 人。');
-  });
-
-  it('groups Emby ID sync details into bound, not found, and failed only', () => {
-    const groups = getEmbyIdSyncEventGroups([
-      {
-        id: '1',
-        index: 1,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Mikami Yua',
-        action: '新增绑定',
-        result: 'updated',
-        detail: '2 个 ID：12345, 67890',
-      },
-      {
-        id: '2',
-        index: 2,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Existing Name',
-        action: '已有 Emby ID',
-        result: 'skipped',
-        detail: '已有 Emby ID，已跳过',
-      },
-      {
-        id: '3',
-        index: 3,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Example A',
-        action: 'Emby 未找到',
-        result: 'skipped',
-        detail: '按演员名未找到匹配',
-      },
-      {
-        id: '4',
-        index: 4,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        subjectName: 'Another Name',
-        action: '同步失败',
-        result: 'error',
-        detail: 'Emby 请求超时',
-      },
-    ]);
-
-    expect(groups.bound.map((event) => event.subjectName)).toEqual(['Mikami Yua']);
-    expect(groups.notFound.map((event) => event.subjectName)).toEqual(['Example A']);
-    expect(groups.failed.map((event) => event.subjectName)).toEqual(['Another Name']);
   });
 
   it('summarizes runtime setting changes without exposing sensitive values', () => {
@@ -253,7 +137,7 @@ describe('activity log formatting', () => {
       { label: 'Emby 服务地址', detail: '已更新' },
       { label: 'Emby API Key', detail: '已更新' },
       { label: '默认存储根目录', detail: '已更新' },
-      { label: '分级存储地址', detail: '已更新' },
+      { label: '分类存储地址', detail: '已更新' },
     ]);
     expect(formatRuntimeSettingsSummaryText(changes.length)).toBe('运行配置已保存，更新 5 项。');
     expect(JSON.stringify(changes)).not.toContain('old-secret-key');
@@ -332,7 +216,7 @@ describe('activity log formatting', () => {
 
     expect(changes).toEqual([
       { label: '名称', detail: 'Mikami -> Mikami Yua' },
-      { label: '分级', detail: 'A -> S' },
+      { label: '分类', detail: 'A -> S' },
       { label: '演员状态', detail: '现役 -> 引退' },
       { label: '影片数量', detail: '18 -> 21  +3' },
       { label: 'Emby ID', detail: '0 个 -> 2 个' },
@@ -464,11 +348,11 @@ describe('activity log formatting', () => {
       asset_expanded_at: '2026-06-01T00:00:00.000Z',
     };
 
-    expect(formatActressCreatedSummaryText(row.tierName)).toBe('演员已创建，归入 S 分级。');
+    expect(formatActressCreatedSummaryText(row.tierName)).toBe('演员已创建，归入 S 分类。');
     expect(formatActressDeletedSummaryText()).toBe('演员已删除。');
     expect(getActressCreatedSnapshot(row)).toEqual([
       { label: '演员 ID', detail: '#128' },
-      { label: '分级', detail: 'S' },
+      { label: '分类', detail: 'S' },
       { label: '演员状态', detail: '现役' },
       { label: '影片数量', detail: '21' },
       { label: 'Emby ID', detail: '2 个' },
@@ -486,7 +370,7 @@ describe('activity log formatting', () => {
     ]);
     expect(getActressDeletedSnapshot(row)).toEqual([
       { label: '演员 ID', detail: '#128' },
-      { label: '分级', detail: 'S' },
+      { label: '分类', detail: 'S' },
       { label: '演员状态', detail: '现役' },
       { label: '影片数量', detail: '21' },
       { label: 'Emby ID', detail: '2 个' },
@@ -505,7 +389,7 @@ describe('activity log formatting', () => {
     expect(JSON.stringify(getActressCreatedSnapshot(row))).not.toContain('12345');
   });
 
-  it('summarizes tier update changes with localized status and unlimited limits', () => {
+  it('summarizes editable tier limits without presenting legacy status as actor retirement', () => {
     const changes = getTierUpdateChanges(
       {
         id: 8,
@@ -527,11 +411,10 @@ describe('activity log formatting', () => {
 
     expect(changes).toEqual([
       { label: '名称', detail: 'A -> S' },
-      { label: '影片上限', detail: '不限 -> 40' },
-      { label: '分类总数量', detail: '1200 -> 480' },
-      { label: '状态', detail: '现役 -> 引退' },
+      { label: '单人影片上限', detail: '不限 -> 40' },
+      { label: '分类影片上限', detail: '1200 -> 480' },
     ]);
-    expect(formatTierUpdatedSummaryText(changes.length)).toBe('分级信息已更新，变更 4 项。');
+    expect(formatTierUpdatedSummaryText(changes.length)).toBe('分类信息已更新，变更 3 项。');
   });
 
   it('formats tier creation and deletion snapshots', () => {
@@ -544,20 +427,18 @@ describe('activity log formatting', () => {
       actressCount: 0,
     };
 
-    expect(formatTierCreatedSummaryText()).toBe('分级已创建。');
-    expect(formatTierDeletedSummaryText()).toBe('分级已删除。');
+    expect(formatTierCreatedSummaryText()).toBe('分类已创建。');
+    expect(formatTierDeletedSummaryText()).toBe('分类已删除。');
     expect(getTierCreatedSnapshot(tier)).toEqual([
-      { label: '分级 ID', detail: '#8' },
-      { label: '影片上限', detail: '40' },
-      { label: '分类总数量', detail: '400' },
-      { label: '状态', detail: '现役' },
+      { label: '分类 ID', detail: '#8' },
+      { label: '单人影片上限', detail: '40' },
+      { label: '分类影片上限', detail: '400' },
       { label: '演员数', detail: '0' },
     ]);
     expect(getTierDeletedSnapshot({ ...tier, video_limit: null, total_video_limit: null, status: 'retired', actressCount: 3 })).toEqual([
-      { label: '分级 ID', detail: '#8' },
-      { label: '影片上限', detail: '不限' },
-      { label: '分类总数量', detail: '未设置' },
-      { label: '状态', detail: '引退' },
+      { label: '分类 ID', detail: '#8' },
+      { label: '单人影片上限', detail: '不限' },
+      { label: '分类影片上限', detail: '自动' },
       { label: '演员数', detail: '3' },
     ]);
   });

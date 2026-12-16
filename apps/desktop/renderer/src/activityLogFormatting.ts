@@ -1,6 +1,6 @@
 import type { DesktopRuntimeConfig } from '../../core/configService';
 import type { DesktopActress, DesktopTier } from '../../core/desktopDataService';
-import type { TaskActivityEvent, TaskSummary } from '../../core/desktopTaskStore';
+import type { TaskSummary } from '../../core/desktopTaskStore';
 
 export type RuntimeSettingChange = {
   label: string;
@@ -45,7 +45,7 @@ export function formatStorageImportSummaryText(summary: TaskSummary, fallbackTot
   const error = summary.error ?? 0;
   const errorText = error > 0 ? `，写入失败 ${error} 人` : '';
 
-  return `扫描 ${scanned} 个文件夹，识别 ${validNames} 个有效演员名。当前分级已存在 ${existingCurrent} 人，新增 ${created} 人，存在于其他分级 ${existingOther} 人${errorText}。`;
+  return `扫描 ${scanned} 个文件夹，识别 ${validNames} 个有效演员名。当前分类已存在 ${existingCurrent} 人，新增 ${created} 人，存在于其他分类 ${existingOther} 人${errorText}。`;
 }
 
 export function formatVideoCountSyncSummaryText(summary: TaskSummary, fallbackTotal: number) {
@@ -67,26 +67,6 @@ export function formatEmbyIdSyncSummaryText(summary: TaskSummary, fallbackTotal:
   const error = summary.error ?? 0;
 
   return `检查 ${total} 位演员，已有 Emby ID ${existingEmbyId} 人，新增绑定 ${bound} 人，Emby 未找到 ${notFound} 人，失败 ${error} 人。`;
-}
-
-export function getVideoCountSyncEventGroups(events: TaskActivityEvent[]) {
-  return {
-    increased: events.filter(
-      (event) => event.result === 'success' && typeof event.delta === 'number' && event.delta > 0,
-    ),
-    decreased: events.filter(
-      (event) => event.result === 'success' && typeof event.delta === 'number' && event.delta < 0,
-    ),
-    failed: events.filter((event) => event.result === 'error'),
-  };
-}
-
-export function getEmbyIdSyncEventGroups(events: TaskActivityEvent[]) {
-  return {
-    bound: events.filter((event) => event.action === '新增绑定'),
-    notFound: events.filter((event) => event.action === 'Emby 未找到'),
-    failed: events.filter((event) => event.result === 'error'),
-  };
 }
 
 function normalizeOptionalValue(value: string | undefined) {
@@ -133,7 +113,7 @@ export function getRuntimeSettingsChanges(
       after: normalizeOptionalValue(after.themeMode),
     },
     {
-      label: '分级存储地址',
+      label: '分类存储地址',
       before: normalizeTierStoragePaths(previous.tierStoragePaths),
       after: normalizeTierStoragePaths(after.tierStoragePaths),
     },
@@ -188,7 +168,7 @@ export function getActressUpdateChanges(before: DesktopActress, after: DesktopAc
     changes.push({ label: '名称', detail: `${before.name} -> ${after.name}` });
   }
   if (before.tierId !== after.tierId || before.tierName !== after.tierName) {
-    changes.push({ label: '分级', detail: `${before.tierName} -> ${after.tierName}` });
+    changes.push({ label: '分类', detail: `${before.tierName} -> ${after.tierName}` });
   }
   if (before.status !== after.status) {
     changes.push({ label: '演员状态', detail: `${formatActressStatus(before.status)} -> ${formatActressStatus(after.status)}` });
@@ -257,7 +237,7 @@ export function getActressUpdateChanges(before: DesktopActress, after: DesktopAc
 export function getActressCreatedSnapshot(row: DesktopActress): ActressLogEntry[] {
   return [
     { label: '演员 ID', detail: `#${row.id}` },
-    { label: '分级', detail: row.tierName },
+    { label: '分类', detail: row.tierName },
     { label: '演员状态', detail: formatActressStatus(row.status) },
     { label: '影片数量', detail: String(row.video_count) },
     { label: 'Emby ID', detail: formatEmbyIdCount(row.embyIds) },
@@ -285,7 +265,7 @@ export function formatActressUpdatedSummaryText(changeCount: number) {
 }
 
 export function formatActressCreatedSummaryText(tierName: string) {
-  return `演员已创建，归入 ${tierName} 分级。`;
+  return `演员已创建，归入 ${tierName} 分类。`;
 }
 
 export function formatActressDeletedSummaryText() {
@@ -297,11 +277,7 @@ function formatTierLimit(limit: number | null) {
 }
 
 function formatTierTotalLimit(limit: number | null) {
-  return limit === null ? '未设置' : String(limit);
-}
-
-function formatTierStatus(status: string) {
-  return status === 'retired' ? '引退' : '现役';
+  return limit === null ? '自动' : String(limit);
 }
 
 export function getTierUpdateChanges(before: DesktopTier, after: DesktopTier): TierLogEntry[] {
@@ -312,29 +288,24 @@ export function getTierUpdateChanges(before: DesktopTier, after: DesktopTier): T
   }
   if (before.video_limit !== after.video_limit) {
     changes.push({
-      label: '影片上限',
+      label: '单人影片上限',
       detail: `${formatTierLimit(before.video_limit)} -> ${formatTierLimit(after.video_limit)}`,
     });
   }
   if (before.total_video_limit !== after.total_video_limit) {
     changes.push({
-      label: '分类总数量',
+      label: '分类影片上限',
       detail: `${formatTierTotalLimit(before.total_video_limit)} -> ${formatTierTotalLimit(after.total_video_limit)}`,
     });
   }
-  if (before.status !== after.status) {
-    changes.push({ label: '状态', detail: `${formatTierStatus(before.status)} -> ${formatTierStatus(after.status)}` });
-  }
-
   return changes;
 }
 
 export function getTierCreatedSnapshot(tier: DesktopTier): TierLogEntry[] {
   return [
-    { label: '分级 ID', detail: `#${tier.id}` },
-    { label: '影片上限', detail: formatTierLimit(tier.video_limit) },
-    { label: '分类总数量', detail: formatTierTotalLimit(tier.total_video_limit) },
-    { label: '状态', detail: formatTierStatus(tier.status) },
+    { label: '分类 ID', detail: `#${tier.id}` },
+    { label: '单人影片上限', detail: formatTierLimit(tier.video_limit) },
+    { label: '分类影片上限', detail: formatTierTotalLimit(tier.total_video_limit) },
     { label: '演员数', detail: String(tier.actressCount) },
   ];
 }
@@ -344,14 +315,14 @@ export function getTierDeletedSnapshot(tier: DesktopTier): TierLogEntry[] {
 }
 
 export function formatTierUpdatedSummaryText(changeCount: number) {
-  if (changeCount === 0) return '分级信息已保存，无信息变化。';
-  return `分级信息已更新，变更 ${changeCount} 项。`;
+  if (changeCount === 0) return '分类信息已保存，无信息变化。';
+  return `分类信息已更新，变更 ${changeCount} 项。`;
 }
 
 export function formatTierCreatedSummaryText() {
-  return '分级已创建。';
+  return '分类已创建。';
 }
 
 export function formatTierDeletedSummaryText() {
-  return '分级已删除。';
+  return '分类已删除。';
 }

@@ -14,8 +14,8 @@ describe('terminal light mode styles', () => {
   });
 
   it('covers workspace chrome elements that use terminal dark backgrounds', () => {
-    expect(css).toContain(":root[data-theme='terminal-light'] .activity-panel");
-    expect(css).toContain(":root[data-theme='terminal-light'] .activity-icon-button");
+    expect(css).toContain(":root[data-theme='terminal-light'] .activity-panel-header");
+    expect(css).toContain(":root[data-theme='terminal-light'] .activity-panel-body");
     expect(css).toContain(":root[data-theme='terminal-light'] .workspace-splitter");
     expect(css).toContain(":root[data-theme='terminal-light'] .activity-log-pane.is-collapsed .activity-log-header");
     expect(css).toContain(":root[data-theme='terminal-light'] .activity-terminal-output");

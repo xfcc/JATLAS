@@ -1,19 +1,18 @@
 export function normalizeEmbyIdList(value: unknown): string[] {
   if (typeof value === 'string') {
+    if (value === '[]') return [];
     try {
-      const parsed = JSON.parse(value) as unknown;
-      if (!Array.isArray(parsed)) {
-        return [];
-      }
-      return parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      value = JSON.parse(value);
     } catch {
       return [];
     }
   }
-  if (!Array.isArray(value)) {
-    return [];
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim()) ids.push(item.trim());
   }
-  return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  return ids;
 }
 
 export function toEmbyIdJson(ids: string[] | undefined): string {

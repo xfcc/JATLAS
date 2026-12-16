@@ -80,14 +80,22 @@ export async function readDatabaseSchemaVersion(client: Prisma.TransactionClient
   return Number.isInteger(version) && version >= 0 ? version : 0;
 }
 
-export async function getDatabaseMigrationStatus(config: DesktopRuntimeConfig): Promise<DatabaseMigrationStatus> {
+export async function getDatabaseMigrationStatus(config: DesktopRuntimeConfig, allowCreate = false): Promise<DatabaseMigrationStatus> {
   if (!(await hasExistingDatabase(config.databaseUrl))) {
+    if (!allowCreate) throw new Error('找不到原数据库或文件为空，请检查磁盘挂载或重新选择已有数据。');
     return createMigrationStatus(config.databaseUrl, CURRENT_DATABASE_SCHEMA_VERSION);
   }
 
   const client = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
   try {
-    return createMigrationStatus(config.databaseUrl, await readDatabaseSchemaVersion(client));
+    const version = await readDatabaseSchemaVersion(client);
+    if (version === 0) {
+      const tables = await client.$queryRaw<Array<{ name: string }>>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('Tier', 'Actress')
+      `;
+      if (!tables.length) throw new Error('未找到 JATLAS 的分类或演员表，请检查选择的数据库。');
+    }
+    return createMigrationStatus(config.databaseUrl, version);
   } finally {
     await client.$disconnect();
   }

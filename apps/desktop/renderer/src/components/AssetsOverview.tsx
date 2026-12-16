@@ -45,7 +45,7 @@ export function AssetsOverview({ stats, chart, categories, onOpenCategory, onOpe
     <div className="assets-overview">
       <h2>当前资产状态</h2>
       <dl className="asset-summary-grid">
-        <AssetSummaryMetric label="影片总数" value={stats.m1.totalAssets} />
+        <AssetSummaryMetric label="影片总数" value={stats.m1.totalAssets} description="按演员累计。同一部影片关联多个演员或多个 Emby ID 时可能重复计数。" />
         <AssetSummaryMetric label={assetMetricCopy.actressOverLimitVideos.label} value={stats.m1.overloadedAssets} description={assetMetricCopy.actressOverLimitVideos.description} />
         <AssetSummaryMetric label="待绑定 Emby" value={stats.m2.pendingEmbyLink} />
       </dl>
