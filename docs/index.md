@@ -3,7 +3,7 @@ type: index
 title: JATLAS 公开文档索引
 status: current
 source: current-reorganization
-updated: 2026-06-16
+updated: 2026-12-16
 tags: [docs, knowledge]
 ---
 
@@ -11,11 +11,14 @@ tags: [docs, knowledge]
 
 `docs/` 保存可以随 GitHub 仓库发布的公开资料。私有项目记录、需求讨论、实现交接和本地过程笔记放在 `dict/`，不要从 `dict/` 直接复制到公开提交，除非已经确认内容可公开。
 
-## 当前文档
+## 工程与发布
 
 - [项目结构与推送边界](project-structure.md)：当前源码布局、可提交范围、本地产物和发布边界。
 - [发布检查清单](release-checklist.md)：发布前的代码、数据迁移、核心流程、界面和打包验证。
-- [Superpowers 计划](superpowers/plans/2026-06-15-database-versioned-migrations.md)：数据库版本化迁移的执行计划，属于开发过程参考。
+
+## 历史参考
+
+- [数据库迁移计划](superpowers/plans/2026-06-15-database-versioned-migrations.md)：记录当时的设计与步骤，实际行为以对应版本的代码和验证结果为准。
 
 ## 资料边界
 

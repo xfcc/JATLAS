@@ -3,7 +3,7 @@ type: reference
 title: "JATLAS 项目结构与推送边界"
 status: current
 source: existing-project-record
-updated: 2026-06-16
+updated: 2026-12-16
 tags: [project-structure, github-boundary]
 ---
 # JATLAS 项目结构与推送边界
@@ -40,9 +40,9 @@ tags: [project-structure, github-boundary]
 - `apps/desktop/core/` 负责 SQLite 数据服务、任务执行、Emby 对接、存储扫描和数据库初始化。
 - `apps/desktop/electron/` 负责窗口、IPC、文件选择和系统级能力。
 - `apps/desktop/renderer/` 负责界面与交互。
-- `apps/desktop/shared/` 放 IPC channel 与调用类型。
+- `apps/desktop/shared/` 放 IPC 类型和主进程与界面共用的业务规则。
 
-根目录旧 `src/` 服务层已移除。业务逻辑不再双轨维护，新增代码应进入 `apps/desktop/` 下对应层级。
+根目录旧 `src/` 服务层已移除。调整分层时避免重复维护同一业务逻辑。
 
 ## 宣传页预览与部署
 
@@ -59,7 +59,7 @@ tags: [project-structure, github-boundary]
 - `apps/desktop/dist/`：渲染层构建输出。
 - `apps/desktop/dist-electron/`：Electron 主进程构建输出。
 - `*.db`、`*.sqlite`、`*.sqlite3`：本地 SQLite 数据库和验证数据库。
-- `.env`、`.env.*`：本地环境变量和密钥。
+- `.env`、`.env.*`：本地环境变量和密钥。仅含公开示例值的 `.env.example` 可提交。
 - `backups/`、`logs/`、`trace/`：本机备份、日志和追踪文件。
 
 ## 推送前检查
@@ -78,13 +78,11 @@ git status --short
 
 ## 打包与发布边界
 
+桌面端和官网共用一个仓库。按[发布检查清单](release-checklist.md)核对官网主线、上个桌面标签和待发布提交的关系。
+
 `npm run desktop:pack:*` 会生成 `release/`。这些文件通常较大，不进入 Git 提交。Prisma CLI 用于开发时生成 Client。发布包携带生成后的 Client 和原生查询引擎，数据库初始化及迁移使用应用内的 SQLite 逻辑。
 
 发布流程应分开处理：
 
 - GitHub 仓库：提交源码、测试、文档和配置。
 - GitHub Release：上传 `release/` 中生成的安装包或压缩包。
-
-## 后续瘦身方向
-
-后续结构优化应优先围绕 `apps/desktop/renderer/src/App.tsx` 的界面拆分、桌面数据服务边界和测试分组命名展开，不再恢复根目录 `src/` 双轨结构。

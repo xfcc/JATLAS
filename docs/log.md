@@ -3,11 +3,15 @@ type: log
 title: JATLAS 公开文档整理日志
 status: current
 source: current-reorganization
-updated: 2026-08-18
+updated: 2026-12-16
 tags: [docs, knowledge]
 ---
 
 # JATLAS 公开文档整理日志
+
+## 2026-12-16
+
+- 更新项目结构和提交边界，明确示例配置例外，移除预设重构优先级。数据库迁移计划移入历史参考。
 
 ## 2026-08-18
 

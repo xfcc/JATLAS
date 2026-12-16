@@ -84,7 +84,7 @@
         <div class="preview-tabs" role="tablist" aria-label="选择预览界面">
           <button id="tab-overview" role="tab" aria-selected="true" aria-controls="panel-overview" data-caption="演员、影片和各分类是否超限，一眼看清。">资产总览</button>
           <button id="tab-category" role="tab" aria-selected="false" aria-controls="panel-category" tabindex="-1" data-caption="进入分类，查清哪些演员超出了设定的上限。">分类详情</button>
-          <button id="tab-log" role="tab" aria-selected="false" aria-controls="panel-log" tabindex="-1" data-caption="核对本次刷新有哪些片子增减，哪些演员需要重试。">操作日志</button>
+          <button id="tab-log" role="tab" aria-selected="false" aria-controls="panel-log" tabindex="-1" data-caption="查看每位演员的影片数量变化，找出需要重试的同步项。">操作日志</button>
         </div>
         <p class="preview-caption" id="preview-caption">演员、影片和各分类是否超限，一眼看清。</p>
       </div>
@@ -155,7 +155,7 @@
         <h2 id="faq-heading">常见问题</h2>
         <div>
           <details><summary>JATLAS 会修改 NAS 上的文件吗？</summary><p>扫描时只读取目录。分类调整和演员维护只修改本机台账。</p></details>
-          <details><summary>一个演员可以绑定多个 Emby ID 吗？</summary><p>可以。JATLAS 会用关联的 ID 查询影片数量。</p></details>
+          <details><summary>一个演员可以绑定多个 Emby ID 吗？</summary><p>可以。各 ID 的影片数相加，重复关联的影片可能被多次计入。</p></details>
           <details><summary>已有 JATLAS 数据库还能继续用吗？</summary><p>首次设置时可以关联旧数据库。需要升级结构时，确认后会先备份再升级。</p></details>
         </div>
       </div>
