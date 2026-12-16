@@ -75,8 +75,23 @@ describe('desktop runtime config', () => {
 
     await Promise.all(configs.map((config) => saveDesktopRuntimeConfig(tempDir, config)));
 
-    expect(configs).toContainEqual(await loadDesktopRuntimeConfig(tempDir));
+    await expect(loadDesktopRuntimeConfig(tempDir)).resolves.toEqual(configs[configs.length - 1]);
     await expect(fs.readdir(tempDir)).resolves.toEqual(['desktop-config.json']);
+  });
+
+  it('continues queued saves after a failed replacement', async () => {
+    const rename = jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Cannot replace'));
+    const config = { dbMode: 'sqlite' as const, databaseUrl: 'file:/tmp/recovered.db' };
+    try {
+      const failed = saveDesktopRuntimeConfig(tempDir, { ...config, themeMode: 'dark' });
+      const next = saveDesktopRuntimeConfig(tempDir, config);
+      await expect(failed).rejects.toThrow('Cannot replace');
+      await next;
+      await expect(loadDesktopRuntimeConfig(tempDir)).resolves.toEqual(config);
+      await expect(fs.readdir(tempDir)).resolves.toEqual(['desktop-config.json']);
+    } finally {
+      rename.mockRestore();
+    }
   });
 
   it('retries an atomic config replacement temporarily blocked on Windows', async () => {

@@ -38,10 +38,28 @@ async function loadConfigFile(configPath: string): Promise<DesktopRuntimeConfig 
   }
 }
 
+// Overlapping replacements can exhaust Windows rename retries or restore an older save.
+const pendingChanges = new Map<string, Promise<void>>();
+
+async function changeConfigFile(file: string, operation: () => Promise<void>) {
+  const previous = pendingChanges.get(file) ?? Promise.resolve();
+  const current = previous.then(operation, operation);
+  pendingChanges.set(file, current);
+  try {
+    await current;
+  } finally {
+    if (pendingChanges.get(file) === current) pendingChanges.delete(file);
+  }
+}
+
 async function writeConfigFile(configPath: string, config: DesktopRuntimeConfig) {
+  const content = JSON.stringify(config, null, 2);
+  await changeConfigFile(configPath, () => replaceConfigFile(configPath, content));
+}
+
+async function replaceConfigFile(configPath: string, content: string) {
   const tempPath = `${configPath}.${randomUUID()}.tmp`;
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  const content = JSON.stringify(config, null, 2);
   try {
     await fs.writeFile(tempPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     for (let attempt = 0; ; attempt++) {
@@ -79,11 +97,13 @@ export async function saveDesktopPreviousRuntimeConfig(userDataPath: string, con
 }
 
 export async function clearDesktopPreviousRuntimeConfig(userDataPath: string) {
-  await fs.rm(getDesktopPreviousConfigPath(userDataPath), { force: true });
+  const file = getDesktopPreviousConfigPath(userDataPath);
+  await changeConfigFile(file, () => fs.rm(file, { force: true }));
 }
 
 export async function clearDesktopRuntimeConfig(userDataPath: string) {
-  await fs.rm(getDesktopConfigPath(userDataPath), { force: true });
+  const file = getDesktopConfigPath(userDataPath);
+  await changeConfigFile(file, () => fs.rm(file, { force: true }));
 }
 
 export function applyDesktopRuntimeEnv(config: DesktopRuntimeConfig) {
